@@ -168,11 +168,11 @@ test('executeSecretRender enforces sandbox boundaries, blocks symlink escape, fa
       /sandboxPolicy|fail-closed|unavailable/i,
     )
 
-    // Escalation via approval allows writing outside workspace when approved
-    let approvalCalled = false
+    // Escalation via approval allows writing outside workspace when approved (must pass toolName and accept only allowed-once)
+    let capturedApprovalReq = null
     const approval = {
-      async request() {
-        approvalCalled = true
+      async request(req) {
+        capturedApprovalReq = req
         return 'allowed-once'
       },
     }
@@ -186,9 +186,24 @@ test('executeSecretRender enforces sandbox boundaries, blocks symlink escape, fa
       },
       { credentials, sandboxPolicy: wsPolicy, approval, agent: { id: 'a1' }, callId: 'c1' },
     )
-    assert.equal(approvalCalled, true)
+    assert.equal(capturedApprovalReq?.toolName, 'secret_render')
+    assert.equal('tool' in capturedApprovalReq, false)
     assert.equal(escRes.ok, true)
     assert.equal(await fs.readFile(escalatedOut, 'utf8'), 'TOKEN=super-secret-token\n')
+
+    // Non-canonical approval outcomes ('allow', 'allowed') must fail closed
+    await assert.rejects(
+      executeSecretRender(
+        {
+          template: 'TOKEN=${credential:TOK}\n',
+          outputPath: path.join(outsideDir, 'must-not-write.txt'),
+          sandbox_permissions: 'danger-full-access',
+          justification: 'Non-canonical outcome test',
+        },
+        { credentials, sandboxPolicy: wsPolicy, approval: { async request() { return 'allow' } }, agent: { id: 'a1' }, callId: 'c2' },
+      ),
+      /denied|escalation/i,
+    )
   } finally {
     await fs.rm(baseDir, { recursive: true, force: true })
   }

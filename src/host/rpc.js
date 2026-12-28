@@ -1,12 +1,33 @@
-import { RPC_CHANNEL, RPC_ENDPOINTS } from '../shared/protocol.js'
+import { DEFAULTS, RPC_CHANNEL, RPC_ENDPOINTS } from '../shared/protocol.js'
 import { isPlainObject } from './validation.js'
 import { PendingSecretError } from './pending.js'
+
+const SMALL_BODY_CAP_BYTES = 4096
 
 function fail(code, message) {
   return {
     ok: false,
     error: { code, message, details: {} },
   }
+}
+
+function securityHeaders() {
+  return {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  }
+}
+
+function statusErrorResponse(status, code, message) {
+  return new Response(
+    JSON.stringify({
+      type: 'server-response',
+      rpcId: 'invalid-request',
+      result: fail(code, message),
+    }),
+    { status, headers: securityHeaders() },
+  )
 }
 
 function jsonRpcResponse(rpcId, result) {
@@ -18,13 +39,51 @@ function jsonRpcResponse(rpcId, result) {
     }),
     {
       status: 200,
-      headers: {
-        'content-type': 'application/json; charset=utf-8',
-        'cache-control': 'no-store',
-        'x-content-type-options': 'nosniff',
-      },
+      headers: securityHeaders(),
     },
   )
+}
+
+function maxBodyBytesFor(endpoint, config) {
+  if (endpoint === RPC_ENDPOINTS.SUBMIT) {
+    const fields = config?.maxFieldsPerRequest ?? DEFAULTS.maxFieldsPerRequest
+    const perSecret = config?.maxSecretBytes ?? DEFAULTS.maxSecretBytes
+    return fields * perSecret * 2 + 65_536
+  }
+  return SMALL_BODY_CAP_BYTES
+}
+
+async function readBoundedJson(request, maxBytes) {
+  const ct = (request.headers.get('content-type') || '').split(';', 1)[0].trim().toLowerCase()
+  if (ct !== 'application/json') {
+    return { errorResponse: statusErrorResponse(415, 'dsh-secret-io/unsupported-media-type', 'Content-Type must be application/json') }
+  }
+
+  const contentLengthHeader = request.headers.get('content-length')
+  if (contentLengthHeader !== null) {
+    const declared = Number.parseInt(contentLengthHeader, 10)
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return { errorResponse: statusErrorResponse(413, 'dsh-secret-io/payload-too-large', 'Request payload exceeds maximum allowed size') }
+    }
+  }
+
+  let buf
+  try {
+    buf = await request.arrayBuffer()
+  } catch {
+    return { errorResponse: jsonRpcResponse('invalid-request', fail('dsh-secret-io/bad-request', 'Failed to read request body')) }
+  }
+
+  if (buf.byteLength > maxBytes) {
+    return { errorResponse: statusErrorResponse(413, 'dsh-secret-io/payload-too-large', 'Request payload exceeds maximum allowed size') }
+  }
+
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(buf)
+    return { envelope: JSON.parse(text) }
+  } catch {
+    return { errorResponse: jsonRpcResponse('invalid-request', fail('dsh-secret-io/bad-request', 'Invalid JSON request envelope')) }
+  }
 }
 
 export function registerSecretRpc(ctx, store, { credentials, config }) {
@@ -83,12 +142,8 @@ export function registerSecretRpc(ctx, store, { credentials, config }) {
       methods: ['POST'],
       requestBody: 'buffered',
       async fetch(request) {
-        let envelope
-        try {
-          envelope = await request.json()
-        } catch {
-          return jsonRpcResponse('invalid-request', fail('dsh-secret-io/bad-request', 'Invalid JSON request envelope'))
-        }
+        const { envelope, errorResponse } = await readBoundedJson(request, maxBodyBytesFor(endpoint, config))
+        if (errorResponse) return errorResponse
         if (
           !isPlainObject(envelope) ||
           envelope.type !== 'client-request' ||

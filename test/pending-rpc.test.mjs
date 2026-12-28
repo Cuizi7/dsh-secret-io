@@ -258,3 +258,80 @@ test('registerSecretRpc mounts exact owner-only Fetch routes on /api, wakes watc
   await disposeRpc()
   assert.equal(routes.size, 0)
 })
+
+test('PendingSecretStore stops writing remaining credentials if aborted mid-submit', async () => {
+  const store = new PendingSecretStore()
+  const ac = new AbortController()
+  const p = store.open(
+    {
+      sessionId: 's-abort',
+      callId: 'c-abort',
+      reason: 'Two fields',
+      fields: [makeField('FIRST_KEY'), makeField('SECOND_KEY')],
+    },
+    ac.signal,
+  )
+  const [{ requestId }] = store.listActiveHeads()
+  const written = []
+
+  const submitPromise = store.submit(
+    requestId,
+    [
+      { ref: 'FIRST_KEY', action: 'set', value: 'secret-1' },
+      { ref: 'SECOND_KEY', action: 'set', value: 'secret-2' },
+    ],
+    async (ref) => {
+      written.push(ref)
+      if (ref === 'FIRST_KEY') {
+        ac.abort(new Error('turn stopped mid-submit'))
+      }
+    },
+    async () => ({ configured: true }),
+  )
+
+  await assert.rejects(p, /abort/i)
+  await assert.rejects(submitPromise, /cancelled|not-found/i)
+  assert.deepEqual(written, ['FIRST_KEY'], 'SECOND_KEY must not be saved after request aborted')
+})
+
+test('registerSecretRpc rejects non-JSON Content-Type with 415 and oversized bodies with 413', async () => {
+  const store = new PendingSecretStore()
+  const routes = new Map()
+  const mockCtx = {
+    connection: {
+      fetch: {
+        register(route) {
+          routes.set(route.path, route)
+          return async () => routes.delete(route.path)
+        },
+      },
+    },
+  }
+  const disposeRpc = registerSecretRpc(mockCtx, store, {
+    credentials: { async set() {}, async describe() { return { configured: false } } },
+    config: { watchHoldMs: 5000, maxFieldsPerRequest: 2, maxSecretBytes: 1024 },
+  })
+
+  const watchRoute = routes.get('/api/dsh-secret-io/watch')
+  const wrongTypeResp = await watchRoute.fetch(
+    new Request('http://127.0.0.1/api/dsh-secret-io/watch', {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: '{}',
+    }),
+  )
+  assert.equal(wrongTypeResp.status, 415)
+  assert.equal(wrongTypeResp.headers.get('cache-control'), 'no-store')
+
+  const oversizedWatchResp = await watchRoute.fetch(
+    new Request('http://127.0.0.1/api/dsh-secret-io/watch', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: 'x'.repeat(16_384),
+    }),
+  )
+  assert.equal(oversizedWatchResp.status, 413)
+  assert.equal(oversizedWatchResp.headers.get('cache-control'), 'no-store')
+
+  await disposeRpc()
+})

@@ -75,7 +75,7 @@ async function resolveExecSandboxPolicy({
 
   const decision = await approval.request({
     agent,
-    tool: 'secret_exec',
+    toolName: 'secret_exec',
     callId,
     reason: `escalate secret_exec sandbox to ${requestedMode}: ${justification.trim()}`,
     displayReason: {
@@ -85,7 +85,7 @@ async function resolveExecSandboxPolicy({
     signal,
   })
   const outcome = typeof decision === 'string' ? decision : decision?.outcome
-  if (outcome !== 'allowed-once' && outcome !== 'allow' && outcome !== 'allowed') {
+  if (outcome !== 'allowed-once') {
     throw new Error(`sandbox escalation ${outcome ?? 'rejected'}: command denied`)
   }
 
@@ -115,6 +115,7 @@ export async function executeSecretExec(
     callId,
     parentToken,
     signal,
+    exec,
     maxExecRefs = DEFAULTS.maxExecRefs,
   },
 ) {
@@ -176,7 +177,7 @@ export async function executeSecretExec(
 
   const dshEnv =
     shellEnv && typeof shellEnv.collect === 'function'
-      ? shellEnv.collect({ agent, session })
+      ? shellEnv.collect(exec ?? { agent, session })
       : undefined
 
   const redactor = createRedactor(resolvedEntries)

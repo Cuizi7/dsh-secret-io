@@ -195,7 +195,8 @@ window.__ModuleLoader__.load({
 .dsh-secret-io-eye {
   position: absolute;
   right: 6px;
-  top: 6px;
+  top: 50%;
+  transform: translateY(-50%);
   width: 28px;
   height: 28px;
   border: 0;
@@ -207,6 +208,29 @@ window.__ModuleLoader__.load({
   justify-content: center;
   cursor: pointer;
   padding: 0;
+}
+.dsh-secret-io-eye-multiline {
+  top: 6px;
+  transform: none;
+}
+.dsh-secret-io-multiline-fallback {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 82px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--ds-font-family-code, ui-monospace, monospace);
+  font-size: 13px;
+  line-height: 20px;
+  padding: 10px 44px 10px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
 }
 .dsh-secret-io-eye:hover {
   background: var(--dsw-alias-interactive-bg-hover);
@@ -318,13 +342,20 @@ window.__ModuleLoader__.load({
   .dsh-secret-io-input,
   .dsh-secret-io-textarea {
     font-size: 16px;
+    min-height: 44px;
+    padding-right: 48px;
   }
-  .dsh-secret-io-btn {
+  .dsh-secret-io-btn,
+  .dsh-secret-io-link-btn {
     min-height: 44px;
   }
   .dsh-secret-io-eye {
-    width: 36px;
-    height: 36px;
+    width: 44px;
+    height: 44px;
+    right: 0;
+  }
+  .dsh-secret-io-eye-multiline {
+    top: 2px;
   }
 }
 `
@@ -393,6 +424,14 @@ window.__ModuleLoader__.load({
       const isZh = typeof navigator !== 'undefined' && /^zh\b/i.test(navigator.language || '')
       const dict = isZh ? DICT_ZH : DICT_EN
       return (key) => dict[key] || DICT_EN[key] || key
+    }
+
+    function supportsTextSecurity() {
+      return (
+        typeof CSS !== 'undefined' &&
+        typeof CSS.supports === 'function' &&
+        (CSS.supports('-webkit-text-security', 'disc') || CSS.supports('text-security', 'disc'))
+      )
     }
 
     function createComposerCard(ctx) {
@@ -591,19 +630,47 @@ window.__ModuleLoader__.load({
               'aria-required': f.required ? 'true' : 'false',
             }
 
-            const inputEl = f.multiline
-              ? h('textarea', {
-                  ...commonProps,
-                  className: `dsh-secret-io-textarea${isVisible ? '' : ' dsh-secret-io-textarea-masked'}`,
-                  placeholder: t('multilinePlaceholder'),
-                  rows: 3,
-                })
-              : h('input', {
-                  ...commonProps,
-                  type: isVisible ? 'text' : 'password',
-                  className: 'dsh-secret-io-input',
-                  placeholder: t('placeholder'),
-                })
+            const canMaskTextarea = supportsTextSecurity()
+            const curVal = values[f.ref] || ''
+            let inputEl
+            if (f.multiline && !isVisible && !canMaskTextarea) {
+              inputEl = h(
+                'div',
+                {
+                  id: inputId,
+                  tabIndex: submitting ? -1 : 0,
+                  role: 'textbox',
+                  'aria-multiline': 'true',
+                  'aria-label': f.label || f.ref,
+                  className: 'dsh-secret-io-multiline-fallback',
+                  onClick: () => setRevealed((prev) => ({ ...prev, [f.ref]: true })),
+                  onPaste: (ev) => {
+                    const pasted = ev.clipboardData && ev.clipboardData.getData('text')
+                    if (typeof pasted === 'string' && pasted.length > 0) {
+                      ev.preventDefault()
+                      setValues((prev) => ({ ...prev, [f.ref]: pasted }))
+                    }
+                  },
+                },
+                curVal.length > 0
+                  ? h('span', null, '•'.repeat(Math.min(curVal.length, 32)))
+                  : h('span', null, t('multilineMaskedHint')),
+              )
+            } else if (f.multiline) {
+              inputEl = h('textarea', {
+                ...commonProps,
+                className: `dsh-secret-io-textarea${isVisible ? '' : ' dsh-secret-io-textarea-masked'}`,
+                placeholder: t('multilinePlaceholder'),
+                rows: 3,
+              })
+            } else {
+              inputEl = h('input', {
+                ...commonProps,
+                type: isVisible ? 'text' : 'password',
+                className: 'dsh-secret-io-input',
+                placeholder: t('placeholder'),
+              })
+            }
 
             controlNode = h(
               'div',
@@ -614,7 +681,7 @@ window.__ModuleLoader__.load({
                 {
                   id: toggleId,
                   type: 'button',
-                  className: 'dsh-secret-io-eye',
+                  className: `dsh-secret-io-eye${f.multiline ? ' dsh-secret-io-eye-multiline' : ''}`,
                   disabled: submitting,
                   'aria-label': isVisible ? t('hideSecret') : t('showSecret'),
                   'aria-pressed': isVisible ? 'true' : 'false',
@@ -790,56 +857,60 @@ window.__ModuleLoader__.load({
 
         ctx.effect(() => {
           let stopped = false
+          let loopGen = 0
           let currentVersion
           let inFlightController = null
           let retryTimer = null
           let backoffMs = 500
 
-          const scheduleNext = (delayMs) => {
-            if (stopped) return
+          const scheduleNext = (delayMs, gen) => {
+            if (stopped || gen !== loopGen) return
             clearTimeout(retryTimer)
-            retryTimer = setTimeout(pollLoop, delayMs)
+            retryTimer = setTimeout(() => pollLoop(gen), delayMs)
           }
 
-          async function pollLoop() {
-            if (stopped) return
-            inFlightController = new AbortController()
+          async function pollLoop(gen) {
+            if (stopped || gen !== loopGen) return
+            const controller = new AbortController()
+            inFlightController = controller
             try {
               const res = await ctx.connection.rpc.call(
                 RPC_CHANNEL,
                 EP_WATCH,
                 currentVersion === undefined ? {} : { sinceVersion: currentVersion },
-                inFlightController.signal,
+                controller.signal,
               )
-              if (stopped) return
+              if (stopped || gen !== loopGen) return
               if (res && res.ok && res.value) {
                 backoffMs = 500
                 currentVersion = res.value.version
                 syncRequests(res.value.requests)
-                scheduleNext(0)
+                scheduleNext(0, gen)
                 return
               }
             } catch {
               // Handled below via backoff
             }
-            if (stopped) return
+            if (stopped || gen !== loopGen) return
             const delay = backoffMs
             backoffMs = Math.min(backoffMs * 2, 10_000)
-            scheduleNext(delay)
+            scheduleNext(delay, gen)
           }
 
           const offReset = ctx.on('connection/reset', () => {
             if (stopped) return
+            loopGen += 1
             currentVersion = undefined
             backoffMs = 500
             if (inFlightController) inFlightController.abort()
-            scheduleNext(50)
+            scheduleNext(50, loopGen)
           })
 
-          pollLoop()
+          pollLoop(loopGen)
 
           return () => {
             stopped = true
+            loopGen += 1
             clearTimeout(retryTimer)
             if (inFlightController) inFlightController.abort()
             if (typeof offReset === 'function') offReset()

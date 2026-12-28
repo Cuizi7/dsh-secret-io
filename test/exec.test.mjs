@@ -104,20 +104,25 @@ test('executeSecretExec injects secrets into env, redacts stdout/stderr/errors, 
         return { mode: 'workspace-write', workspaceRoot: tmpDir }
       },
     }
+    let capturedShellEnvInput = null
     const shellEnv = {
-      collect() {
+      collect(input) {
+        capturedShellEnvInput = input
         return { DSH_HOME: '/tmp/dsh', DSH_SHELL: '1' }
       },
     }
 
+    const fakeExec = { callId: 'call-exec-1', name: 'secret_exec', agent: { id: 'a1' } }
     const res = await executeSecretExec(
       {
         description: 'Deploy config over SSH',
         command: 'echo "$API_TOKEN"',
         refs: ['API_TOKEN'],
       },
-      { credentials, shell, sandboxPolicy, shellEnv, agent: { id: 'a1' } },
+      { credentials, shell, sandboxPolicy, shellEnv, agent: { id: 'a1' }, exec: fakeExec },
     )
+
+    assert.equal(capturedShellEnvInput, fakeExec)
 
     assert.deepEqual(capturedSpec.env, { API_TOKEN: secretVal })
     assert.deepEqual(capturedSpec.dshEnv, { DSH_HOME: '/tmp/dsh', DSH_SHELL: '1' })
@@ -231,9 +236,11 @@ test('executeSecretExec fails closed without sandboxPolicy when shell sandboxes,
   )
   assert.equal(ran, false)
 
-  // Escalation approved succeeds
+  // Escalation approved succeeds and must pass toolName (not tool) and reject non-canonical 'allow'
+  let capturedApprovalReq = null
   const allowApproval = {
-    async request() {
+    async request(req) {
+      capturedApprovalReq = req
       return 'allowed-once'
     },
   }
@@ -247,6 +254,22 @@ test('executeSecretExec fails closed without sandboxPolicy when shell sandboxes,
     },
     { credentials, shell: sandboxedShell, sandboxPolicy: policy, approval: allowApproval, agent: { id: 'a1' } },
   )
+  assert.equal(capturedApprovalReq?.toolName, 'secret_exec')
+  assert.equal('tool' in capturedApprovalReq, false)
   assert.equal(ran, true)
   assert.equal(res.exitCode, 0)
+
+  await assert.rejects(
+    executeSecretExec(
+      {
+        description: 'Non-canonical allow',
+        command: 'echo ok',
+        refs: ['TOK'],
+        sandbox_permissions: 'danger-full-access',
+        justification: 'Must reject non-canonical outcome',
+      },
+      { credentials, shell: sandboxedShell, sandboxPolicy: policy, approval: { async request() { return 'allow' } }, agent: { id: 'a1' } },
+    ),
+    /denied|escalation/i,
+  )
 })

@@ -273,3 +273,44 @@ test('degrades cleanly without connection or shell services', async () => {
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('secret_render reactively exposes sandbox_permissions when sandboxPolicy mounts after plugin apply', async () => {
+  const credentials = {
+    async describe() { return { configured: true, writable: true } },
+    async resolve() { return { value: 'abc12345', source: 'file' } },
+    async set() {},
+  }
+  const tools = new Map()
+  const pendingInjects = []
+  const services = { credentials }
+  const ctx = {
+    credentials,
+    tools: {
+      register(def) {
+        tools.set(def.name, def)
+        return () => tools.delete(def.name)
+      },
+    },
+    get(k) { return services[k] },
+    inject(deps, cb) {
+      pendingInjects.push({ deps: Array.isArray(deps) ? deps : [deps], cb })
+      return () => {}
+    },
+    effect(fn) {
+      fn()
+      return () => {}
+    },
+  }
+
+  apply(ctx, {})
+  assert.equal('sandbox_permissions' in tools.get('secret_render').parameters.properties, false)
+
+  // Simulate late mount of sandboxPolicy after plugin apply
+  services.sandboxPolicy = { resolve: () => ({ mode: 'workspace-write', workspaceRoot: '/tmp' }) }
+  for (const item of pendingInjects) {
+    if (item.deps.every((k) => services[k] !== undefined)) {
+      item.cb(ctx)
+    }
+  }
+  assert.equal('sandbox_permissions' in tools.get('secret_render').parameters.properties, true)
+})

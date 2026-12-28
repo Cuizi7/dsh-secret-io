@@ -120,6 +120,7 @@ export class SecretIoService {
       callId: exec?.callId,
       parentToken: exec?.parent?.token,
       signal: exec?.signal,
+      exec,
       maxExecRefs: this.#config.maxExecRefs,
     })
   }

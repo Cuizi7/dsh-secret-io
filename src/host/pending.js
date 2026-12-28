@@ -200,6 +200,9 @@ export class PendingSecretStore {
     try {
       const results = []
       for (const item of normalized) {
+        if (record.settled) {
+          throw new PendingSecretError('dsh-secret-io/cancelled', 'Request was cancelled while saving')
+        }
         if (item.action === 'set') {
           try {
             await saveCredential(item.ref, item.value)
@@ -208,6 +211,9 @@ export class PendingSecretStore {
               'dsh-secret-io/save-failed',
               `Failed to save credential "${item.ref}" to the credential store`,
             )
+          }
+          if (record.settled) {
+            throw new PendingSecretError('dsh-secret-io/cancelled', 'Request was cancelled while saving')
           }
           const info = await describeCredential(item.ref)
           results.push({

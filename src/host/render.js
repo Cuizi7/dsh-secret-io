@@ -193,7 +193,7 @@ export async function resolveSandboxForRender({
 
   const decision = await approval.request({
     agent,
-    tool: 'secret_render',
+    toolName: 'secret_render',
     callId,
     reason: `escalate secret_render sandbox to ${requestedMode}: ${justification.trim()}`,
     displayReason: {
@@ -203,7 +203,7 @@ export async function resolveSandboxForRender({
     signal,
   })
   const outcome = typeof decision === 'string' ? decision : decision?.outcome
-  if (outcome !== 'allowed-once' && outcome !== 'allow' && outcome !== 'allowed') {
+  if (outcome !== 'allowed-once') {
     throw new Error(`sandbox escalation ${outcome ?? 'rejected'}: write denied`)
   }
 

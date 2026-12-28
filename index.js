@@ -20,19 +20,46 @@ export function apply(ctx, rawConfig = {}) {
     service.dispose()
   }, 'dsh-secret-io: service')
 
+  let disposeRender = null
+  let lastRenderEscalation = null
+
+  function syncRenderTool() {
+    const allowRenderEscalation = Boolean(ctx.get('sandboxPolicy') || ctx.get('fs')?.sandboxMode !== undefined)
+    if (disposeRender && lastRenderEscalation === allowRenderEscalation) return
+    if (disposeRender) {
+      disposeRender()
+      disposeRender = null
+    }
+    lastRenderEscalation = allowRenderEscalation
+    disposeRender = ctx.tools.register(
+      createSecretRenderTool(service, { allowEscalation: allowRenderEscalation }),
+    )
+  }
+
   ctx.effect(() => {
     const disposeCheck = ctx.tools.register(createSecretCheckTool(service))
     const disposeRequest = ctx.tools.register(createSecretRequestTool(service))
-    const allowRenderEscalation = Boolean(ctx.get('sandboxPolicy') || ctx.get('fs')?.sandboxMode !== undefined)
-    const disposeRender = ctx.tools.register(
-      createSecretRenderTool(service, { allowEscalation: allowRenderEscalation }),
-    )
+    syncRenderTool()
     return () => {
       disposeCheck()
       disposeRequest()
-      disposeRender()
+      if (disposeRender) {
+        disposeRender()
+        disposeRender = null
+      }
+      lastRenderEscalation = null
     }
   }, 'dsh-secret-io: base-tools')
+
+  ctx.inject(['sandboxPolicy'], (c) => {
+    syncRenderTool()
+    c.effect(() => () => syncRenderTool(), 'dsh-secret-io: render-sandbox-sync')
+  })
+
+  ctx.inject(['fs'], (c) => {
+    syncRenderTool()
+    c.effect(() => () => syncRenderTool(), 'dsh-secret-io: render-fs-sync')
+  })
 
   ctx.inject(['connection'], (c) => {
     const disposeRpc = registerSecretRpc(c, service.pending, {
