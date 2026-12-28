@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <linearGradient id="dsh-secret-io-body" x1="8" y1="15" x2="28" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+  </defs>
+  <path
+    d="M12.5 16V12.5C12.5 9.46243 14.9624 7 18 7C21.0376 7 23.5 9.46243 23.5 12.5V16"
+    stroke="#60A5FA"
+    stroke-width="2.6"
+    stroke-linecap="round"
+  />
+  <path
+    fill-rule="evenodd"
+    clip-rule="evenodd"
+    d="M11 15.5H25C26.6569 15.5 28 16.8431 28 18.5V26.5C28 28.1569 26.6569 29.5 25 29.5H11C9.34315 29.5 8 28.1569 8 26.5V18.5C8 16.8431 9.34315 15.5 11 15.5ZM18 19.6C16.785 19.6 15.8 20.585 15.8 21.8C15.8 22.642 16.273 23.374 16.968 23.742L16.55 26.1C16.49 26.44 16.752 26.75 17.097 26.75H18.903C19.248 26.75 19.51 26.44 19.45 26.1L19.032 23.742C19.727 23.374 20.2 22.642 20.2 21.8C20.2 20.585 19.215 19.6 18 19.6Z"
+    fill="url(#dsh-secret-io-body)"
+  />
+</svg>

@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-secret-io
+      name: 'dsh-secret-io'
+      config: {}
