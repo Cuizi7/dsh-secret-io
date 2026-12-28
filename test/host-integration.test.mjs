@@ -10,7 +10,7 @@ import { RPC_ENDPOINTS } from '../src/shared/protocol.js'
 function createMockCtx(services = {}) {
   const tools = new Map()
   const effects = []
-  let rpcHandler = null
+  const fetchRoutes = new Map()
 
   const ctx = {
     ...services,
@@ -40,21 +40,42 @@ function createMockCtx(services = {}) {
 
   if (services.connection === true) {
     ctx.connection = {
-      rpc: {
-        intercept(_channel, _matcher, handler) {
-          rpcHandler = handler
+      fetch: {
+        register(route) {
+          fetchRoutes.set(route.path, route)
           return async () => {
-            rpcHandler = null
+            fetchRoutes.delete(route.path)
           }
         },
       },
     }
   }
 
+  async function callRpc(endpoint, payload, signal) {
+    const route = fetchRoutes.get(`/api/${endpoint}`)
+    assert.ok(route, `missing route /api/${endpoint}`)
+    const resp = await route.fetch(
+      new Request(`http://127.0.0.1/api/${endpoint}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: 'client-request',
+          rpcId: 'int-1',
+          method: endpoint,
+          payload,
+        }),
+        signal,
+      }),
+    )
+    const env = await resp.json()
+    return env.result
+  }
+
   return {
     ctx,
     tools,
-    getRpcHandler: () => rpcHandler,
+    callRpc,
+    getRouteCount: () => fetchRoutes.size,
     async disposeAll() {
       for (const fn of effects.reverse()) {
         await fn()
@@ -112,7 +133,7 @@ test('plugin exports name, inject, and registers tools with zero masked/plaintex
     },
   }
 
-  const { ctx, tools, getRpcHandler, disposeAll } = createMockCtx({
+  const { ctx, tools, callRpc, getRouteCount, disposeAll } = createMockCtx({
     credentials,
     connection: true,
     shell,
@@ -158,15 +179,13 @@ test('plugin exports name, inject, and registers tools with zero masked/plaintex
     },
   )
 
-  const rpc = getRpcHandler()
-  const ownerPeer = { principal: { kind: 'owner' } }
-  const watchRes = await rpc(RPC_ENDPOINTS.WATCH, { sinceVersion: 1 }, new AbortController().signal, ownerPeer)
+  const watchRes = await callRpc(RPC_ENDPOINTS.WATCH, { sinceVersion: 1 }, new AbortController().signal)
   assert.equal(watchRes.ok, true)
   assert.equal(watchRes.value.requests.length, 1)
   const pendingReq = watchRes.value.requests[0]
   assert.equal(pendingReq.fields[0].existing.masked, leakyMasked)
 
-  const submitRes = await rpc(
+  const submitRes = await callRpc(
     RPC_ENDPOINTS.SUBMIT,
     {
       requestId: pendingReq.requestId,
@@ -176,7 +195,6 @@ test('plugin exports name, inject, and registers tools with zero masked/plaintex
       ],
     },
     new AbortController().signal,
-    ownerPeer,
   )
   assert.equal(submitRes.ok, true)
 
@@ -210,7 +228,7 @@ test('plugin exports name, inject, and registers tools with zero masked/plaintex
 
   await disposeAll()
   assert.equal(tools.size, 0)
-  assert.equal(getRpcHandler(), null)
+  assert.equal(getRouteCount(), 0)
 })
 
 test('degrades cleanly without connection or shell services', async () => {

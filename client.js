@@ -766,7 +766,7 @@ window.__ModuleLoader__.load({
               ctx.slots.register(
                 {
                   name: 'conversation.composer',
-                  priority: 20,
+                  priority: 5,
                   locale: LOCALE_NS,
                   select,
                 },

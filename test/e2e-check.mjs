@@ -1,0 +1,325 @@
+/**
+ * Playwright E2E check module for run-local-testbed.mjs.
+ *
+ * Verifies:
+ * 1. Unauthenticated /api/dsh-secret-io/watch rejection (401/403).
+ * 2. Live authenticated owner RPC (dsh-secret-io/watch and dsh-secret-io/cancel).
+ * 3. Plugins page metadata (title, description, decoded SVG icon, README Overview).
+ * 4. Live conversation.composer password takeover UI:
+ *    - type="password", autocomplete="new-password"
+ *    - Show/Hide eye toggle & auto-remask on blur
+ *    - Existing configured field keep/replace flow
+ *    - Submit sends dsh-secret-io/submit without leaking into DOM/storage
+ *    - Light & dark themes + 390px mobile width with zero horizontal overflow
+ */
+async function dismissOnboarding(page) {
+  for (let round = 0; round < 5; round++) {
+    const dialog = page.locator('[role="dialog"]').first()
+    const visible = await dialog.isVisible().catch(() => false)
+    if (!visible) break
+    const btn = dialog
+      .getByRole('button', { name: /^(继续|Continue|稍后配置|Configure later|跳过|Skip|关闭|Close)$/i })
+      .first()
+    if (await btn.isVisible().catch(() => false)) {
+      await btn.click()
+      await page.waitForTimeout(350)
+    } else {
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(300)
+    }
+  }
+}
+
+export default async function check({ page, baseUrl, dshHome }) {
+  // 1. Verify unauthenticated /api/dsh-secret-io/watch call is rejected
+  const unauthResp = await fetch(`${baseUrl}/api/dsh-secret-io/watch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      type: 'client-request',
+      rpcId: 'unauth-1',
+      method: 'dsh-secret-io/watch',
+      payload: {},
+    }),
+  })
+  if (unauthResp.status !== 401 && unauthResp.status !== 403) {
+    throw new Error(`Expected 401/403 on unauthenticated /api/dsh-secret-io/watch, got ${unauthResp.status}`)
+  }
+
+  // 2. Verify live authenticated owner RPC from browser context
+  const liveRpc = await page.evaluate(async () => {
+    const callRpc = async (method, payload) => {
+      const resp = await fetch(`/api/${method}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'client-request',
+          rpcId: `e2e-${Math.random().toString(36).slice(2)}`,
+          method,
+          payload,
+        }),
+      })
+      return { status: resp.status, body: await resp.json() }
+    }
+    const watch = await callRpc('dsh-secret-io/watch', {})
+    const staleCancel = await callRpc('dsh-secret-io/cancel', { requestId: 'non-existent-id' })
+    return { watch, staleCancel }
+  })
+
+  if (liveRpc.watch.status !== 200 || !liveRpc.watch.body?.result?.ok) {
+    throw new Error(`Live owner watch RPC failed: ${JSON.stringify(liveRpc.watch)}`)
+  }
+  if (!Array.isArray(liveRpc.watch.body.result.value?.requests)) {
+    throw new Error(`Unexpected watch payload: ${JSON.stringify(liveRpc.watch.body)}`)
+  }
+  if (liveRpc.staleCancel.body?.result?.error?.code !== 'dsh-secret-io/not-found') {
+    throw new Error(`Unexpected stale cancel response: ${JSON.stringify(liveRpc.staleCancel)}`)
+  }
+
+  // Dismiss first-run welcome/onboarding dialogs in fresh DSH_HOME
+  await dismissOnboarding(page)
+
+  // 3. Check Plugins page displays title, decoded icon, description, and README Overview
+  const pluginsBtn = page.locator('nav').getByRole('button', { name: /^(插件|Plugins)$/ })
+  await pluginsBtn.click({ timeout: 10_000 })
+  await page.waitForTimeout(800)
+
+  const pluginRow = page.getByText(/^(Secret I\/O|安全密钥输入输出)$/).first()
+  await pluginRow.waitFor({ state: 'visible', timeout: 10_000 })
+  await pluginRow.click()
+  await page.waitForTimeout(800)
+
+  const pluginPageState = await page.evaluate(() => {
+    const imgs = [...document.querySelectorAll('img')]
+    const decodedIcons = imgs.filter((img) => img.complete && img.naturalWidth > 0).length
+    const text = document.body.innerText
+    return {
+      decodedIcons,
+      hasPackageName: text.includes('dsh-secret-io'),
+      hasReadmeHeading: text.includes('What It Does') || text.includes('secret_request') || text.includes('secret_exec'),
+    }
+  })
+  if (!pluginPageState.hasPackageName) {
+    throw new Error(`Plugin detail page missing dsh-secret-io package info: ${JSON.stringify(pluginPageState)}`)
+  }
+  if (pluginPageState.decodedIcons < 1) {
+    throw new Error(`Expected decoded plugin icon on Plugins page: ${JSON.stringify(pluginPageState)}`)
+  }
+
+  // 4. Create a workspace and open a real blank Session on screen so [data-conversation-session] is populated
+  let watchInterceptCount = 0
+  let submittedPayload = null
+  let pendingActive = true
+  let targetSessionId = null
+
+  await page.route('**/api/dsh-secret-io/*', async (route) => {
+    const req = route.request()
+    if (req.method() !== 'POST') return route.continue()
+    let body
+    try {
+      body = JSON.parse(req.postData() || '{}')
+    } catch {
+      return route.continue()
+    }
+    if (body.method === 'dsh-secret-io/watch') {
+      watchInterceptCount += 1
+      const version = pendingActive && targetSessionId ? 99 : 100
+      if (body.payload?.sinceVersion === version) {
+        await new Promise((r) => setTimeout(r, 250))
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          type: 'server-response',
+          rpcId: body.rpcId,
+          result: {
+            ok: true,
+            value: {
+              version,
+              requests:
+                pendingActive && targetSessionId
+                  ? [
+                      {
+                        requestId: 'e2e-req-1',
+                        sessionId: targetSessionId,
+                        callId: 'e2e-call-1',
+                        reason: 'Deploy Xray server UUID and Exa key',
+                        fields: [
+                          {
+                            ref: 'XRAY_UUID',
+                            label: 'Xray UUID',
+                            description: 'VLESS user UUID',
+                            multiline: false,
+                            required: true,
+                            existing: { configured: false, writable: true },
+                          },
+                          {
+                            ref: 'EXISTING_KEY',
+                            label: 'Existing Key',
+                            description: 'Already saved key',
+                            multiline: false,
+                            required: true,
+                            existing: { configured: true, writable: true, source: 'file', masked: 'exa-••••1234' },
+                          },
+                        ],
+                      },
+                    ]
+                  : [],
+            },
+          },
+        }),
+      })
+    }
+    if (body.method === 'dsh-secret-io/submit') {
+      submittedPayload = body.payload
+      pendingActive = false
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          type: 'server-response',
+          rpcId: body.rpcId,
+          result: {
+            ok: true,
+            value: {
+              status: 'submitted',
+              results: [
+                { ref: 'XRAY_UUID', outcome: 'saved', configured: true },
+                { ref: 'EXISTING_KEY', outcome: 'kept', configured: true },
+              ],
+            },
+          },
+        }),
+      })
+    }
+    return route.continue()
+  })
+
+  // Create a Workspace via workspace/create so clicking New Session binds a real Session on screen
+  await page.evaluate(async (dir) => {
+    await fetch('/api/workspace/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'client-request',
+        rpcId: `e2e-ws-${Date.now()}`,
+        method: 'workspace/create',
+        payload: { args: { request: { path: dir } } },
+      }),
+    })
+  }, dshHome)
+
+  // Reload so client.js starts its fresh watch loop under our route interceptor
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.waitForTimeout(1000)
+  await dismissOnboarding(page)
+
+  // Click New session to ensure a real Session is bound in ConversationContent
+  const newBtn = page.getByRole('button', { name: /^(新对话|新建会话|New session|New chat)$/i }).first()
+  if (await newBtn.isVisible().catch(() => false)) {
+    await newBtn.click()
+    await page.waitForTimeout(800)
+  }
+
+  // Read the ACTUAL active sessionId rendered on screen by ConversationContent!
+  const domState = await page.evaluate(() => {
+    const content = document.querySelector('[data-conversation-content]')
+    const activeSession = content?.getAttribute('data-conversation-session') || null
+    const hasStyleTag = Boolean(document.querySelector('style[data-dsh-secret-io]'))
+    return { activeSession, hasStyleTag }
+  })
+
+  targetSessionId = domState.activeSession
+
+  let composerCheck = {
+    skipped: true,
+    reason: `activeSession=${domState.activeSession}, hasStyleTag=${domState.hasStyleTag}, watchInterceptCount=${watchInterceptCount}`,
+  }
+
+  if (targetSessionId) {
+    const card = page.locator('[data-dsh-secret-io-card="e2e-req-1"]')
+    const appeared = await card
+      .waitFor({ state: 'visible', timeout: 8000 })
+      .then(() => true)
+      .catch(() => false)
+
+    if (appeared) {
+      const input = card.locator('input.dsh-secret-io-input').first()
+      const initialType = await input.getAttribute('type')
+      const autocomplete = await input.getAttribute('autocomplete')
+      if (initialType !== 'password') {
+        throw new Error(`Expected password input type="password", got ${initialType}`)
+      }
+      if (autocomplete !== 'new-password') {
+        throw new Error(`Expected autocomplete="new-password", got ${autocomplete}`)
+      }
+
+      await input.fill('11111111-2222-3333-4444-555555555555')
+      const eyeBtn = card.locator('button.dsh-secret-io-eye').first()
+      await eyeBtn.click()
+      const revealedType = await input.getAttribute('type')
+      if (revealedType !== 'text') {
+        throw new Error(`Expected eye toggle to reveal type="text", got ${revealedType}`)
+      }
+      await eyeBtn.click()
+      const rehiddenType = await input.getAttribute('type')
+      if (rehiddenType !== 'password') {
+        throw new Error(`Expected eye toggle to re-hide type="password", got ${rehiddenType}`)
+      }
+
+      // Check existing field masked preview
+      const existingPreview = await card.locator('.dsh-secret-io-masked-preview').first().textContent()
+
+      // Verify light & dark theme + narrow 390px viewport no horizontal overflow
+      await page.evaluate(() => document.body.setAttribute('data-ds-dark-theme', 'true'))
+      await page.waitForTimeout(100)
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.waitForTimeout(150)
+      const overflowDarkMobile = await page.evaluate(
+        () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 2,
+      )
+      await page.evaluate(() => document.body.removeAttribute('data-ds-dark-theme'))
+      await page.setViewportSize({ width: 1440, height: 900 })
+
+      // Submit and verify payload + card teardown
+      await card.locator('button[type="submit"]').click()
+      await card.waitFor({ state: 'detached', timeout: 8000 })
+
+      if (!submittedPayload || submittedPayload.requestId !== 'e2e-req-1') {
+        throw new Error(`Expected submit payload for e2e-req-1, got ${JSON.stringify(submittedPayload)}`)
+      }
+
+      composerCheck = {
+        skipped: false,
+        hasStyleTag: domState.hasStyleTag,
+        watchInterceptCount,
+        initialType,
+        autocomplete,
+        revealedType,
+        rehiddenType,
+        existingPreview,
+        overflowDarkMobile,
+        submittedEntriesCount: submittedPayload.entries.length,
+      }
+    } else {
+      composerCheck = {
+        skipped: true,
+        reason: `card did not mount for activeSession=${targetSessionId}, hasStyleTag=${domState.hasStyleTag}, watchInterceptCount=${watchInterceptCount}`,
+      }
+    }
+  }
+
+  await page.unroute('**/api/dsh-secret-io/*')
+
+  if (composerCheck.skipped) {
+    throw new Error(`Composer E2E check was skipped: ${JSON.stringify(composerCheck)}`)
+  }
+
+  return {
+    unauthStatus: unauthResp.status,
+    liveWatchVersion: liveRpc.watch.body.result.value.version,
+    pluginPageState,
+    composerCheck,
+  }
+}

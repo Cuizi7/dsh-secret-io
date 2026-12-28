@@ -17,6 +17,31 @@ function makeField(ref, overrides = {}) {
   }
 }
 
+async function callFetchRoute(routes, endpoint, payload, signal) {
+  const route = routes.get(`/api/${endpoint}`)
+  assert.ok(route, `expected exact Fetch route /api/${endpoint}`)
+  assert.deepEqual(route.methods, ['POST'])
+  assert.equal(route.requestBody, 'buffered')
+  const req = new Request(`http://127.0.0.1/api/${endpoint}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      type: 'client-request',
+      rpcId: 'rpc-test-1',
+      method: endpoint,
+      payload,
+    }),
+    signal,
+  })
+  const resp = await route.fetch(req)
+  assert.equal(resp.status, 200)
+  assert.equal(resp.headers.get('cache-control'), 'no-store')
+  const envelope = await resp.json()
+  assert.equal(envelope.type, 'server-response')
+  assert.equal(envelope.rpcId, 'rpc-test-1')
+  return envelope.result
+}
+
 test('PendingSecretStore enforces per-session FIFO queue and promotes next request on submit', async () => {
   const store = new PendingSecretStore()
   const p1 = store.open({
@@ -53,7 +78,6 @@ test('PendingSecretStore enforces per-session FIFO queue and promotes next reque
   })
   assert.deepEqual(await p1, submitRes)
 
-  // Second request is now promoted to active head
   const heads2 = store.listActiveHeads()
   assert.equal(heads2.length, 1)
   assert.equal(heads2[0].reason, 'Second request')
@@ -74,12 +98,10 @@ test('PendingSecretStore handles AbortSignal on active and queued requests clean
   const p2 = store.open({ sessionId: 's1', callId: 'c2', reason: 'r2', fields: [makeField('B')] }, ac2.signal)
   const p3 = store.open({ sessionId: 's1', callId: 'c3', reason: 'r3', fields: [makeField('C')] }, ac3.signal)
 
-  // Abort queued item #2: #1 stays active
   ac2.abort(new Error('queued cancelled'))
   await assert.rejects(p2, /abort|cancel/i)
   assert.equal(store.listActiveHeads()[0].reason, 'r1')
 
-  // Abort active item #1: #3 gets promoted
   ac1.abort(new Error('active cancelled'))
   await assert.rejects(p1, /abort|cancel/i)
   assert.equal(store.listActiveHeads()[0].reason, 'r3')
@@ -124,7 +146,6 @@ test('PendingSecretStore keeps request open on partial credential write failure 
     },
   )
 
-  // Still open for retry
   assert.equal(store.listActiveHeads().length, 1)
   shouldFail = false
   const retryRes = await store.submit(
@@ -142,21 +163,17 @@ test('PendingSecretStore keeps request open on partial credential write failure 
   assert.deepEqual(await p, retryRes)
 })
 
-test('registerSecretRpc enforces owner peer, wakes watch on changes, and never leaks secrets or masked values in submit', async () => {
+test('registerSecretRpc mounts exact owner-only Fetch routes on /api, wakes watch, and never leaks secrets or masked values', async () => {
   const store = new PendingSecretStore()
-  let registeredMatcher
-  let registeredHandler
-  let disposed = false
+  const routes = new Map()
 
   const mockCtx = {
     connection: {
-      rpc: {
-        intercept(channel, matcher, handler) {
-          assert.equal(channel, '/api')
-          registeredMatcher = matcher
-          registeredHandler = handler
+      fetch: {
+        register(route) {
+          routes.set(route.path, route)
           return async () => {
-            disposed = true
+            routes.delete(route.path)
           }
         },
       },
@@ -183,36 +200,18 @@ test('registerSecretRpc enforces owner peer, wakes watch on changes, and never l
     config: { watchHoldMs: 5000, maxSecretBytes: 1024 },
   })
 
-  assert.equal(registeredMatcher(RPC_ENDPOINTS.WATCH), true)
-  assert.equal(registeredMatcher('other/endpoint'), false)
+  assert.deepEqual([...routes.keys()].sort(), [
+    '/api/dsh-secret-io/cancel',
+    '/api/dsh-secret-io/submit',
+    '/api/dsh-secret-io/watch',
+  ])
 
-  const ownerPeer = { principal: { kind: 'owner' } }
-  const guestPeer = { principal: { kind: 'guest' } }
   const ac = new AbortController()
-
-  // Non-owner rejected
-  const denied = await registeredHandler(RPC_ENDPOINTS.WATCH, {}, ac.signal, guestPeer)
-  assert.equal(denied.ok, false)
-  assert.equal(denied.error.code, 'dsh-secret-io/forbidden')
-
-  // Missing peer rejected
-  const deniedNoPeer = await registeredHandler(RPC_ENDPOINTS.WATCH, {}, ac.signal, undefined)
-  assert.equal(deniedNoPeer.ok, false)
-  assert.equal(deniedNoPeer.error.code, 'dsh-secret-io/forbidden')
-
-  // Initial watch returns immediately
-  const initial = await registeredHandler(RPC_ENDPOINTS.WATCH, {}, ac.signal, ownerPeer)
+  const initial = await callFetchRoute(routes, RPC_ENDPOINTS.WATCH, {}, ac.signal)
   assert.equal(initial.ok, true)
   assert.deepEqual(initial.value.requests, [])
 
-  // Next watch waits until a request opens
-  const waitingWatch = registeredHandler(
-    RPC_ENDPOINTS.WATCH,
-    { sinceVersion: initial.value.version },
-    ac.signal,
-    ownerPeer,
-  )
-
+  const waitingWatch = callFetchRoute(routes, RPC_ENDPOINTS.WATCH, { sinceVersion: initial.value.version }, ac.signal)
   const openPromise = store.open({
     sessionId: 'sess-rpc',
     callId: 'call-rpc',
@@ -225,16 +224,15 @@ test('registerSecretRpc enforces owner peer, wakes watch on changes, and never l
   assert.equal(woken.value.requests.length, 1)
   const reqId = woken.value.requests[0].requestId
 
-  // Submit via RPC
   const secretVal = 'exa-live-secret-9999'
-  const submitResp = await registeredHandler(
+  const submitResp = await callFetchRoute(
+    routes,
     RPC_ENDPOINTS.SUBMIT,
     {
       requestId: reqId,
       entries: [{ ref: 'EXA_API_KEY', action: 'set', value: secretVal }],
     },
     ac.signal,
-    ownerPeer,
   )
   assert.equal(submitResp.ok, true)
   const serialized = JSON.stringify(submitResp)
@@ -245,19 +243,18 @@ test('registerSecretRpc enforces owner peer, wakes watch on changes, and never l
   const outcome = await openPromise
   assert.equal(outcome.status, 'submitted')
 
-  // Double-submit / stale requestId returns not-found
-  const staleResp = await registeredHandler(
+  const staleResp = await callFetchRoute(
+    routes,
     RPC_ENDPOINTS.SUBMIT,
     {
       requestId: reqId,
       entries: [{ ref: 'EXA_API_KEY', action: 'set', value: 'again' }],
     },
     ac.signal,
-    ownerPeer,
   )
   assert.equal(staleResp.ok, false)
   assert.equal(staleResp.error.code, 'dsh-secret-io/not-found')
 
   await disposeRpc()
-  assert.equal(disposed, true)
+  assert.equal(routes.size, 0)
 })
