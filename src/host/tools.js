@@ -1,0 +1,307 @@
+import { renderSecretExecText } from './exec.js'
+
+const ESCALATION_PROPERTIES = {
+  sandbox_permissions: {
+    type: 'string',
+    enum: ['workspace-write', 'danger-full-access'],
+    description:
+      'Optional narrower-to-wider sandbox override requested only after a sandbox denial; triggers a user approval prompt.',
+  },
+  justification: {
+    type: 'string',
+    description: 'One-sentence reason required when requesting wider sandbox_permissions.',
+  },
+}
+
+export function createSecretCheckTool(service) {
+  return {
+    name: 'secret_check',
+    description:
+      'Check whether one or more credential references are already configured in DSH credentials without ever reading or exposing secret values. Always check before calling secret_request, and never ask the user to paste secrets into chat.',
+    host: 'independent',
+    isConcurrencySafe: () => true,
+    parameters: {
+      type: 'object',
+      properties: {
+        refs: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'POSIX environment-variable-style credential names to inspect, e.g. ["EXA_API_KEY", "XRAY_UUID"].',
+        },
+      },
+      required: ['refs'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          results: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                ref: { type: 'string' },
+                configured: { type: 'boolean' },
+                source: { type: 'string' },
+                writable: { type: 'boolean' },
+              },
+              required: ['ref', 'configured', 'writable'],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['results'],
+        additionalProperties: false,
+      },
+      render(_args, value) {
+        return [{ type: 'text', text: JSON.stringify(value, null, 2) }]
+      },
+    },
+    execute(args) {
+      return service.checkSecrets(args)
+    },
+  }
+}
+
+export function createSecretRequestTool(service) {
+  return {
+    name: 'secret_request',
+    description:
+      'Open a password-masked input card in the active conversation so the user can enter one or more secrets directly into DSH credentials without exposing any plaintext to the LLM or session log. Never ask the user to paste API keys, passwords, UUIDs, or private keys in chat; call this tool instead.',
+    host: 'independent',
+    isConcurrencySafe: () => false,
+    parameters: {
+      type: 'object',
+      properties: {
+        reason: {
+          type: 'string',
+          description: 'Short human-readable explanation of why these secrets are needed.',
+        },
+        fields: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              ref: {
+                type: 'string',
+                description: 'POSIX credential reference name, e.g. "EXA_API_KEY" or "XRAY_UUID".',
+              },
+              label: {
+                type: 'string',
+                description: 'Optional display label shown above the password input.',
+              },
+              description: {
+                type: 'string',
+                description: 'Optional helper text explaining what value to paste.',
+              },
+              multiline: {
+                type: 'boolean',
+                description: 'Set true for multi-line secrets such as PEM private keys (default false).',
+              },
+              required: {
+                type: 'boolean',
+                description: 'Whether the user must provide or keep a value (default true).',
+              },
+            },
+            required: ['ref'],
+            additionalProperties: false,
+          },
+          description: 'Ordered list of secret fields to collect (1 to 10 unique refs).',
+        },
+      },
+      required: ['reason', 'fields'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          status: {
+            type: 'string',
+            enum: ['submitted', 'cancelled'],
+          },
+          results: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                ref: { type: 'string' },
+                outcome: {
+                  type: 'string',
+                  enum: ['saved', 'kept', 'skipped', 'cancelled'],
+                },
+                configured: { type: 'boolean' },
+              },
+              required: ['ref', 'outcome', 'configured'],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['status', 'results'],
+        additionalProperties: false,
+      },
+      render(_args, value) {
+        return [{ type: 'text', text: JSON.stringify(value, null, 2) }]
+      },
+    },
+    execute(args, exec) {
+      return service.requestSecrets(args, exec)
+    },
+  }
+}
+
+export function createSecretRenderTool(service, { allowEscalation }) {
+  const properties = {
+    templatePath: {
+      type: 'string',
+      description: 'Path to a template file containing ${credential:REF} placeholders (mutually exclusive with template).',
+    },
+    template: {
+      type: 'string',
+      description: 'Inline template text containing ${credential:REF} placeholders (mutually exclusive with templatePath). Escape literals as $${credential:REF}.',
+    },
+    outputPath: {
+      type: 'string',
+      description: 'Destination file path written atomically with restricted permissions.',
+    },
+    mode: {
+      type: 'string',
+      enum: ['0600', '0640', '0400'],
+      description: 'POSIX file mode applied to the created file (default "0600").',
+    },
+    overwrite: {
+      type: 'boolean',
+      description: 'Whether to overwrite an existing file at outputPath (default true).',
+    },
+    ...(allowEscalation ? ESCALATION_PROPERTIES : {}),
+  }
+
+  return {
+    name: 'secret_render',
+    description:
+      'Render a template containing ${credential:REF} placeholders using stored DSH credentials and write the output file atomically with 0600 permissions without exposing any secret values to the LLM. Fails before touching disk if any referenced credential is missing.',
+    isConcurrencySafe: () => false,
+    parameters: {
+      type: 'object',
+      properties,
+      required: ['outputPath'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' },
+          outputPath: { type: 'string' },
+          bytesWritten: { type: 'integer' },
+          mode: { type: 'string' },
+          refsUsed: {
+            type: 'array',
+            items: { type: 'string' },
+          },
+        },
+        required: ['ok', 'outputPath', 'bytesWritten', 'mode', 'refsUsed'],
+        additionalProperties: false,
+      },
+      render(_args, value) {
+        return [{ type: 'text', text: JSON.stringify(value, null, 2) }]
+      },
+    },
+    execute(args, exec) {
+      return service.renderTemplate(args, exec)
+    },
+  }
+}
+
+export function createSecretExecTool(service, { allowEscalation }) {
+  const properties = {
+    description: {
+      type: 'string',
+      description: 'Concise 5-10 word description of the command being run.',
+    },
+    command: {
+      type: 'string',
+      description: 'Bash command referencing injected secrets only via environment variables (e.g. "$XRAY_UUID").',
+    },
+    refs: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Explicit list of DSH credential reference names to inject as environment variables.',
+    },
+    workdir: {
+      type: 'string',
+      description: 'Optional working directory override (relative paths resolve from session cwd).',
+    },
+    timeoutMs: {
+      type: 'number',
+      description: 'Optional execution timeout in milliseconds.',
+    },
+    ...(allowEscalation ? ESCALATION_PROPERTIES : {}),
+  }
+
+  return {
+    name: 'secret_exec',
+    description:
+      'Execute a foreground shell command inside DSH sandbox policy with explicit DSH credentials injected as environment variables. Automatically redacts injected secret values and common encodings from stdout/stderr and discards truncated spill files.',
+    isConcurrencySafe: () => false,
+    parameters: {
+      type: 'object',
+      properties,
+      required: ['description', 'command', 'refs'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          exitCode: { oneOf: [{ type: 'integer' }, { type: 'null' }] },
+          signal: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+          timedOut: { type: 'boolean' },
+          aborted: { type: 'boolean' },
+          timeoutMs: { type: 'number' },
+          stdout: { type: 'string' },
+          stderr: { type: 'string' },
+          stdoutTruncated: { type: 'boolean' },
+          stderrTruncated: { type: 'boolean' },
+          redactedCount: { type: 'integer' },
+          shortRefs: {
+            type: 'array',
+            items: { type: 'string' },
+          },
+          sandbox: {
+            type: 'object',
+            properties: {
+              mode: { type: 'string' },
+              denied: { type: 'boolean' },
+              runnerFailed: { type: 'boolean' },
+            },
+            required: ['mode', 'denied'],
+            additionalProperties: false,
+          },
+          canEscalate: { type: 'boolean' },
+        },
+        required: [
+          'exitCode',
+          'signal',
+          'timedOut',
+          'aborted',
+          'timeoutMs',
+          'stdout',
+          'stderr',
+          'stdoutTruncated',
+          'stderrTruncated',
+          'redactedCount',
+          'canEscalate',
+        ],
+        additionalProperties: false,
+      },
+      render(_args, value) {
+        return [{ type: 'text', text: renderSecretExecText(value) }]
+      },
+    },
+    execute(args, exec) {
+      return service.execWithSecrets(args, exec)
+    },
+  }
+}

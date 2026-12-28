@@ -1,0 +1,257 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+
+import { name as pluginName, inject as pluginInject, apply } from '../index.js'
+import { RPC_ENDPOINTS } from '../src/shared/protocol.js'
+
+function createMockCtx(services = {}) {
+  const tools = new Map()
+  const effects = []
+  let rpcHandler = null
+
+  const ctx = {
+    ...services,
+    tools: {
+      register(def) {
+        tools.set(def.name, def)
+        return () => tools.delete(def.name)
+      },
+    },
+    get(key) {
+      return ctx[key]
+    },
+    inject(deps, cb) {
+      const list = Array.isArray(deps) ? deps : [deps]
+      if (list.every((k) => ctx[k] !== undefined)) {
+        const res = cb(ctx)
+        if (typeof res === 'function') effects.push(res)
+      }
+      return () => {}
+    },
+    effect(fn) {
+      const dispose = fn()
+      if (typeof dispose === 'function') effects.push(dispose)
+      return () => {}
+    },
+  }
+
+  if (services.connection === true) {
+    ctx.connection = {
+      rpc: {
+        intercept(_channel, _matcher, handler) {
+          rpcHandler = handler
+          return async () => {
+            rpcHandler = null
+          }
+        },
+      },
+    }
+  }
+
+  return {
+    ctx,
+    tools,
+    getRpcHandler: () => rpcHandler,
+    async disposeAll() {
+      for (const fn of effects.reverse()) {
+        await fn()
+      }
+    },
+  }
+}
+
+test('plugin exports name, inject, and registers tools with zero masked/plaintext leaks to LLM', async () => {
+  assert.equal(pluginName, 'dsh-secret-io')
+  assert.deepEqual(pluginInject, ['tools', 'credentials'])
+
+  const secretStore = new Map([
+    ['DB_URL', 'postgres://admin:SuperSecretPass@host/my-db?sslmode=require'],
+    ['XRAY_UUID', '11111111-2222-3333-4444-555555555555'],
+  ])
+  const leakyMasked = 'postgres://admin:SuperSecretPass@host/my-db?ss•••••••••uire'
+
+  const credentials = {
+    async describe(ref) {
+      const configured = secretStore.has(ref)
+      return {
+        configured,
+        ...(configured ? { source: 'file', masked: ref === 'DB_URL' ? leakyMasked : '11111111-2222••••5555' } : {}),
+        writable: true,
+      }
+    },
+    async resolve(ref) {
+      return secretStore.has(ref) ? { value: secretStore.get(ref), source: 'file' } : undefined
+    },
+    async set(ref, value) {
+      secretStore.set(ref, value)
+    },
+  }
+
+  const shell = {
+    sandboxMode: 'workspace-write',
+    resolve(req) {
+      return { ...req, timeoutMs: 10000 }
+    },
+    async execute() {
+      return {
+        async result() {
+          return {
+            exitCode: 0,
+            signal: null,
+            timedOut: false,
+            aborted: false,
+            timeoutMs: 10000,
+            stdout: { text: 'ok', truncated: false },
+            stderr: { text: '', truncated: false },
+          }
+        },
+      }
+    },
+  }
+
+  const { ctx, tools, getRpcHandler, disposeAll } = createMockCtx({
+    credentials,
+    connection: true,
+    shell,
+    sandboxPolicy: { resolve: () => ({ mode: 'workspace-write', workspaceRoot: os.tmpdir() }) },
+  })
+
+  apply(ctx, {})
+
+  assert.deepEqual([...tools.keys()].sort(), [
+    'secret_check',
+    'secret_exec',
+    'secret_render',
+    'secret_request',
+  ])
+
+  // Review Focus: secret_check MUST strip masked preview from LLM output
+  const checkTool = tools.get('secret_check')
+  assert.equal(checkTool.isConcurrencySafe(), true)
+  assert.equal(checkTool.host, 'independent')
+  const checkVal = await checkTool.execute({ refs: ['DB_URL', 'UNSET_KEY'] }, { signal: new AbortController().signal })
+  const checkRendered = checkTool.output.render({ refs: ['DB_URL', 'UNSET_KEY'] }, checkVal)
+  const checkDump = JSON.stringify({ checkVal, checkRendered })
+  assert.equal(checkDump.includes('SuperSecretPass'), false)
+  assert.equal(checkDump.includes('masked'), false)
+  assert.deepEqual(checkVal, {
+    results: [
+      { ref: 'DB_URL', configured: true, source: 'file', writable: true },
+      { ref: 'UNSET_KEY', configured: false, writable: true },
+    ],
+  })
+
+  // Review Focus: secret_request submits via RPC, owner UI sees existing.masked, LLM output NEVER sees masked or plaintext
+  const reqTool = tools.get('secret_request')
+  const reqPromise = reqTool.execute(
+    {
+      reason: 'Configure DB and Exa',
+      fields: [{ ref: 'DB_URL' }, { ref: 'EXA_API_KEY' }],
+    },
+    {
+      callId: 'call-99',
+      agent: { id: 'sess-main', session: { id: 'sess-main', origin: 'user' } },
+      signal: new AbortController().signal,
+    },
+  )
+
+  const rpc = getRpcHandler()
+  const ownerPeer = { principal: { kind: 'owner' } }
+  const watchRes = await rpc(RPC_ENDPOINTS.WATCH, { sinceVersion: 1 }, new AbortController().signal, ownerPeer)
+  assert.equal(watchRes.ok, true)
+  assert.equal(watchRes.value.requests.length, 1)
+  const pendingReq = watchRes.value.requests[0]
+  assert.equal(pendingReq.fields[0].existing.masked, leakyMasked)
+
+  const submitRes = await rpc(
+    RPC_ENDPOINTS.SUBMIT,
+    {
+      requestId: pendingReq.requestId,
+      entries: [
+        { ref: 'DB_URL', action: 'keep' },
+        { ref: 'EXA_API_KEY', action: 'set', value: 'exa-brand-new-secret-key' },
+      ],
+    },
+    new AbortController().signal,
+    ownerPeer,
+  )
+  assert.equal(submitRes.ok, true)
+
+  const reqVal = await reqPromise
+  const reqRendered = reqTool.output.render({}, reqVal)
+  const reqDump = JSON.stringify({ reqVal, reqRendered })
+  assert.equal(reqDump.includes('exa-brand-new-secret-key'), false)
+  assert.equal(reqDump.includes('SuperSecretPass'), false)
+  assert.equal(reqDump.includes('masked'), false)
+  assert.deepEqual(reqVal, {
+    status: 'submitted',
+    results: [
+      { ref: 'DB_URL', outcome: 'kept', configured: true },
+      { ref: 'EXA_API_KEY', outcome: 'saved', configured: true },
+    ],
+  })
+  assert.equal(secretStore.get('EXA_API_KEY'), 'exa-brand-new-secret-key')
+
+  // Subagent rejection
+  await assert.rejects(
+    reqTool.execute(
+      { reason: 'Need key', fields: [{ ref: 'X' }] },
+      {
+        callId: 'call-sub',
+        agent: { id: 'sess-sub', session: { id: 'sess-sub', origin: 'subagent' } },
+        signal: new AbortController().signal,
+      },
+    ),
+    /subagent/i,
+  )
+
+  await disposeAll()
+  assert.equal(tools.size, 0)
+  assert.equal(getRpcHandler(), null)
+})
+
+test('degrades cleanly without connection or shell services', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-secret-headless-'))
+  try {
+    const credentials = {
+      async describe() {
+        return { configured: true, source: 'env', writable: true }
+      },
+      async resolve(ref) {
+        return ref === 'TOK' ? { value: 'abc12345', source: 'env' } : undefined
+      },
+      async set() {},
+    }
+
+    const { ctx, tools, disposeAll } = createMockCtx({ credentials })
+    apply(ctx, {})
+
+    // Without shell, secret_exec is not registered; check, request, render still exist
+    assert.deepEqual([...tools.keys()].sort(), ['secret_check', 'secret_render', 'secret_request'])
+
+    // secret_request fails closed with SECRET_UI_UNAVAILABLE
+    await assert.rejects(
+      tools.get('secret_request').execute(
+        { reason: 'Need token', fields: [{ ref: 'TOK' }] },
+        { agent: { id: 's1' }, signal: new AbortController().signal },
+      ),
+      /SECRET_UI_UNAVAILABLE/,
+    )
+
+    // secret_render works unconfined when neither sandboxPolicy nor fs.sandboxMode exists
+    const outFile = path.join(tmpDir, 'out.env')
+    const renderRes = await tools.get('secret_render').execute(
+      { template: 'TOK=${credential:TOK}\n', outputPath: outFile },
+      { signal: new AbortController().signal },
+    )
+    assert.equal(renderRes.ok, true)
+    assert.equal(await fs.readFile(outFile, 'utf8'), 'TOK=abc12345\n')
+
+    await disposeAll()
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
