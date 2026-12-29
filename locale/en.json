@@ -1,6 +1,7 @@
 {
   "meta": {
-    "title": "Secret I/O",
-    "description": "Handles secret input so plaintext stays out of LLM context and session logs. Lets the agent check credential availability, open a password-masked composer card that saves directly to local DSH credentials, render ${credential:REF} templates atomically with 0600 permissions, and execute sandboxed commands with injected secret environment variables and automatic output redaction."
+    "title": "Secret input",
+    "description": "Handles secret input so plaintext stays out of LLM context and session logs. Lets the agent check credential availability, open a password-masked composer card that saves directly to local DSH credentials, render ${credential:REF} templates atomically with 0600 permissions, and execute sandboxed commands with injected secret environment variables and automatic output redaction.",
+    "detail": "README.md"
   }
 }

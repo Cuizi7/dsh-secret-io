@@ -345,6 +345,10 @@ test('tool descriptions document boundaries/semantics clearly and locale descrip
 
   const zh = JSON.parse(await fs.readFile(path.resolve(import.meta.dirname, '..', 'locale', 'zh.json'), 'utf8'))
   const en = JSON.parse(await fs.readFile(path.resolve(import.meta.dirname, '..', 'locale', 'en.json'), 'utf8'))
+  assert.equal(zh.meta.title, '安全密钥输入')
+  assert.equal(en.meta.title, 'Secret input')
+  assert.equal(zh.meta.detail, 'README.zh.md')
+  assert.equal(en.meta.detail, 'README.md')
   assert.equal(zh.meta.description.startsWith('接管密钥的输入工作，让密钥明文始终远离 LLM 上下文与会话日志。'), true)
   assert.equal(zh.meta.description.includes('停用后仅移除'), false)
   assert.equal(en.meta.description.startsWith('Handles secret input so plaintext stays out of LLM context and session logs.'), true)

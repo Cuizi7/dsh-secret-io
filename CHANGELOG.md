@@ -1,0 +1,13 @@
+# Changelog
+
+All notable changes to `dsh-secret-io` are documented in this file.
+
+## [0.1.0] - 2026-12-29
+
+### Added
+- Four Host tools for DeepSeek Harness (`0.4.x`): `secret_check`, `secret_request`, `secret_render`, and `secret_exec`.
+- Password-masked `conversation.composer` takeover card with Show/Hide eye toggle, auto-remask on blur/clear, multiline support (with non-WebKit fallback), existing-credential preview & replace flow, and responsive desktop/mobile (`390px`) layout aligned with DSH's native chat column.
+- Owner-only exact Fetch routes (`/api/dsh-secret-io/{watch,submit,cancel}`) with strict JSON content-type, payload size cap, and `Cache-Control: no-store`.
+- Atomic `0600`/`0640`/`0400` `${credential:REF}` template rendering honoring `ctx.sandboxPolicy` and `ctx.approval` with `realpath` symlink-escape protection.
+- Sandboxed `secret_exec` with explicit env ref injection, reserved env denylist, multi-variant stdout/stderr redaction, and spill-file cleanup.
+- English and Chinese localization (`locale/en.json`, `locale/zh.json`) and original SVG icon.
