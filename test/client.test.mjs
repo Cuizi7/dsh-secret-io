@@ -261,3 +261,15 @@ test('client.js connection/reset does not get cancelled by aborted pollLoop back
 
   for (const fn of effects.reverse()) fn()
 })
+
+test('client styles enforce centered side clearance, chat-width cap, single-line existing badge, and drop keepExisting/subtitle', async () => {
+  const src = await fs.readFile(CLIENT_PATH, 'utf8')
+  assert.match(src, /\.dsh-secret-io-frame\s*\{[\s\S]*padding:\s*8px\s+calc\(var\(--dsh-composer-side-clearance,\s*16px\)\s*\+\s*16px\)\s+16px/)
+  assert.match(src, /\.dsh-secret-io-card\s*\{[\s\S]*max-width:\s*var\(--dsh-chat-content-width,\s*720px\)/)
+  assert.match(src, /\.dsh-secret-io-existing-label\s*\{[\s\S]*white-space:\s*nowrap[\s\S]*flex-shrink:\s*0/)
+  assert.match(src, /\.dsh-secret-io-link-btn\s*\{[\s\S]*white-space:\s*nowrap/)
+  assert.match(src, /className:\s*'dsh-secret-io-frame'/)
+  assert.match(src, /className:\s*'dsh-secret-io-existing-label'/)
+  assert.doesNotMatch(src, /keepExisting|保留已有值|Keep existing value/)
+  assert.doesNotMatch(src, /\bsubtitle\s*:/)
+})

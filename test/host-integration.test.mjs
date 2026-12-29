@@ -314,3 +314,41 @@ test('secret_render reactively exposes sandbox_permissions when sandboxPolicy mo
   }
   assert.equal('sandbox_permissions' in tools.get('secret_render').parameters.properties, true)
 })
+
+test('tool descriptions document boundaries/semantics clearly and locale descriptions match approved copy', async () => {
+  const { ctx, tools, disposeAll } = createMockCtx({
+    credentials: {
+      async describe() { return { configured: false, writable: true } },
+      async resolve() { return undefined },
+      async set() {},
+    },
+    shell: {
+      sandboxMode: 'workspace-write',
+      resolve(req) { return req },
+      async execute() { return { exitCode: 0, stdout: '', stderr: '' } },
+    },
+  })
+
+  apply(ctx, {})
+  const checkDesc = tools.get('secret_check').description
+  const reqTool = tools.get('secret_request')
+  const execDesc = tools.get('secret_exec').description
+
+  assert.match(checkDesc, /not.*validat/i)
+  assert.match(checkDesc, /writable:\s*false/i)
+  assert.match(reqTool.description, /cancel/i)
+  assert.match(reqTool.description, /masked|kept/i)
+  assert.match(reqTool.parameters.properties.reason.description, /privacy|disclaimer/i)
+  assert.match(reqTool.parameters.properties.fields.items.properties.description.description, /privacy|disclaimer/i)
+  assert.match(execDesc, /files written|disk/i)
+  assert.match(execDesc, /network/i)
+
+  const zh = JSON.parse(await fs.readFile(path.resolve(import.meta.dirname, '..', 'locale', 'zh.json'), 'utf8'))
+  const en = JSON.parse(await fs.readFile(path.resolve(import.meta.dirname, '..', 'locale', 'en.json'), 'utf8'))
+  assert.equal(zh.meta.description.startsWith('接管密钥的输入工作，让密钥明文始终远离 LLM 上下文与会话日志。'), true)
+  assert.equal(zh.meta.description.includes('停用后仅移除'), false)
+  assert.equal(en.meta.description.startsWith('Handles secret input so plaintext stays out of LLM context and session logs.'), true)
+  assert.equal(en.meta.description.includes('disabling the plugin'), false)
+
+  await disposeAll()
+})

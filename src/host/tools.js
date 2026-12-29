@@ -17,7 +17,7 @@ export function createSecretCheckTool(service) {
   return {
     name: 'secret_check',
     description:
-      'Check whether one or more credential references are already configured in DSH credentials without ever reading or exposing secret values. Always check before calling secret_request, and never ask the user to paste secrets into chat.',
+      'Check whether one or more credential references are already stored in DSH credentials without ever reading or exposing secret values. Note: configured: true only means a value is stored locally — it does NOT validate the secret against any upstream service. `source` indicates where the value comes from (e.g. "file", "env", "project-env", "home-env"). If writable: false, the credential comes from a read-only source and cannot be overwritten via secret_request — tell the user to update that source directly. Always check before calling secret_request, and never ask the user to paste secrets into chat.',
     host: 'independent',
     isConcurrencySafe: () => true,
     parameters: {
@@ -68,7 +68,7 @@ export function createSecretRequestTool(service) {
   return {
     name: 'secret_request',
     description:
-      'Open a password-masked input card in the active conversation so the user can enter one or more secrets directly into DSH credentials without exposing any plaintext to the LLM or session log. Never ask the user to paste API keys, passwords, UUIDs, or private keys in chat; call this tool instead.',
+      'Open a password-masked input card in the active conversation so the user can enter one or more secrets directly into DSH credentials without exposing any plaintext to the LLM or session log. Already-configured fields show a masked preview to the user and are kept (outcome: "kept") unless the user clicks Replace and submits a new value (outcome: "saved"); cancelling (status: "cancelled") never modifies existing stored values. Never ask the user to paste API keys, passwords, UUIDs, or private keys in chat; call this tool instead.',
     host: 'independent',
     isConcurrencySafe: () => false,
     parameters: {
@@ -76,7 +76,8 @@ export function createSecretRequestTool(service) {
       properties: {
         reason: {
           type: 'string',
-          description: 'Short human-readable explanation of why these secrets are needed.',
+          description:
+            'Short, direct explanation of why these secrets are needed (one concise sentence). Do not repeat privacy or non-disclosure disclaimers — the card already displays a fixed local-only privacy notice.',
         },
         fields: {
           type: 'array',
@@ -93,7 +94,8 @@ export function createSecretRequestTool(service) {
               },
               description: {
                 type: 'string',
-                description: 'Optional helper text explaining what value to paste.',
+                description:
+                  'Optional brief format or usage hint (e.g. "Standard UUID format"). Keep concise and do not repeat privacy disclaimers or chat-safety reminders.',
               },
               multiline: {
                 type: 'boolean',
@@ -243,7 +245,7 @@ export function createSecretExecTool(service, { allowEscalation }) {
   return {
     name: 'secret_exec',
     description:
-      'Execute a foreground shell command inside DSH sandbox policy with explicit DSH credentials injected as environment variables. Automatically redacts injected secret values and common encodings from stdout/stderr and discards truncated spill files.',
+      'Execute a foreground shell command inside DSH sandbox policy with explicit DSH credentials injected as environment variables. Redaction covers captured stdout, stderr, and discards truncated spill files — it does NOT redact files written to disk or outbound network requests made by the command itself, so keep commands narrowly scoped.',
     isConcurrencySafe: () => false,
     parameters: {
       type: 'object',

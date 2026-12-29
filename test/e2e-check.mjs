@@ -268,19 +268,92 @@ export default async function check({ page, baseUrl, dshHome }) {
         throw new Error(`Expected eye toggle to re-hide type="password", got ${rehiddenType}`)
       }
 
-      // Check existing field masked preview
+      // Check existing field masked preview + single-line badge + desktop side clearance
       const existingPreview = await card.locator('.dsh-secret-io-masked-preview').first().textContent()
+      const desktopGeom = await page.evaluate(() => {
+        const cardEl = document.querySelector('[data-dsh-secret-io-card="e2e-req-1"]')
+        const seatEl = document.querySelector('[data-composer-seat]')
+        const cr = cardEl.getBoundingClientRect()
+        const sr = seatEl ? seatEl.getBoundingClientRect() : { left: 0, right: window.innerWidth, width: window.innerWidth }
+        return {
+          leftGap: Math.round(cr.left - sr.left),
+          rightGap: Math.round(sr.right - cr.right),
+          cardWidth: Math.round(cr.width),
+          seatWidth: Math.round(sr.width),
+        }
+      })
+      if (desktopGeom.leftGap < 24 || desktopGeom.rightGap < 24) {
+        throw new Error(`Expected desktop composer card side clearance >= 24px, got ${JSON.stringify(desktopGeom)}`)
+      }
 
-      // Verify light & dark theme + narrow 390px viewport no horizontal overflow
-      await page.evaluate(() => document.body.setAttribute('data-ds-dark-theme', 'true'))
-      await page.waitForTimeout(100)
+      const shotDir = process.env.DSH_SIO_SCREENSHOT_DIR
+      if (shotDir) {
+        await page.screenshot({ path: `${shotDir}/after-desktop-light.png` })
+      }
+
+      // Verify light & dark theme + narrow 390px viewport side clearance, single-line existing badge, and zero overflow
       await page.setViewportSize({ width: 390, height: 844 })
-      await page.waitForTimeout(150)
+      await page.waitForTimeout(180)
+      // Collapse sidebar drawer on mobile resize if open
+      const mobileToggle = page.locator('button[aria-label*="侧边栏"], button[aria-label*="sidebar" i]').first()
+      if (await mobileToggle.isVisible().catch(() => false)) {
+        const cardVisibleNow = await card.evaluate((el) => {
+          const r = el.getBoundingClientRect()
+          return r.left >= 0 && r.width > 200
+        }).catch(() => false)
+        if (!cardVisibleNow) {
+          await mobileToggle.click().catch(() => {})
+          await page.waitForTimeout(150)
+        }
+      }
+
+      const mobileGeom = await page.evaluate(() => {
+        const cardEl = document.querySelector('[data-dsh-secret-io-card="e2e-req-1"]')
+        const labelEl = cardEl.querySelector('.dsh-secret-io-existing-label')
+        const cr = cardEl.getBoundingClientRect()
+        const lr = labelEl ? labelEl.getBoundingClientRect() : null
+        return {
+          leftGap: Math.round(cr.left),
+          rightGap: Math.round(window.innerWidth - cr.right),
+          cardWidth: Math.round(cr.width),
+          existingLabelHeight: lr ? Math.round(lr.height) : null,
+          overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 2,
+        }
+      })
+      if (mobileGeom.leftGap < 16 || mobileGeom.rightGap < 16) {
+        throw new Error(`Expected mobile 390px card side clearance >= 16px, got ${JSON.stringify(mobileGeom)}`)
+      }
+      if (mobileGeom.existingLabelHeight !== null && mobileGeom.existingLabelHeight > 26) {
+        throw new Error(`Expected single-line existing badge (<=26px), got ${mobileGeom.existingLabelHeight}px`)
+      }
+      if (shotDir) {
+        await page.screenshot({ path: `${shotDir}/after-mobile-390-light.png` })
+      }
+
+      await page.evaluate(() => document.body.setAttribute('data-ds-dark-theme', 'true'))
+      await page.waitForTimeout(120)
       const overflowDarkMobile = await page.evaluate(
         () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 2,
       )
+      if (shotDir) {
+        await page.screenshot({ path: `${shotDir}/after-mobile-390-dark.png` })
+      }
       await page.evaluate(() => document.body.removeAttribute('data-ds-dark-theme'))
       await page.setViewportSize({ width: 1440, height: 900 })
+
+      // Confirm clicking Replace shows input and does NOT render removed "Keep existing value" button
+      const replaceBtn = card.locator('button.dsh-secret-io-link-btn').first()
+      await replaceBtn.click()
+      await page.waitForTimeout(80)
+      const keepBtnCount = await card.getByRole('button', { name: /^(保留已有值|Keep existing value)$/ }).count()
+      if (keepBtnCount !== 0) {
+        throw new Error(`Expected keepExisting button to be removed, found ${keepBtnCount}`)
+      }
+      // Fill replaced field so submit succeeds cleanly
+      const allInputs = card.locator('input.dsh-secret-io-input')
+      if ((await allInputs.count()) >= 2) {
+        await allInputs.nth(1).fill('exa-replaced-secret-99999999')
+      }
 
       // Submit and verify payload + card teardown
       await card.locator('button[type="submit"]').click()
@@ -299,6 +372,9 @@ export default async function check({ page, baseUrl, dshHome }) {
         revealedType,
         rehiddenType,
         existingPreview,
+        desktopGeom,
+        mobileGeom,
+        keepBtnCount,
         overflowDarkMobile,
         submittedEntriesCount: submittedPayload.entries.length,
       }

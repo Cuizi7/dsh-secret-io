@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Secret I/O",
-    "description": "Keep secrets out of LLM context and session logs. Lets the agent check credential availability, prompt you inline with a password-masked composer card that saves directly to DSH credentials, render ${credential:REF} templates atomically with 0600 permissions, and run sandboxed commands with injected secret environment variables and automatic output redaction. Does not add a global credentials browser; disabling the plugin removes the four secret_* tools and inline input card while keeping saved DSH credentials intact."
+    "description": "Handles secret input so plaintext stays out of LLM context and session logs. Lets the agent check credential availability, open a password-masked composer card that saves directly to local DSH credentials, render ${credential:REF} templates atomically with 0600 permissions, and execute sandboxed commands with injected secret environment variables and automatic output redaction."
   }
 }

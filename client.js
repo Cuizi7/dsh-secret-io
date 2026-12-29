@@ -12,7 +12,6 @@ window.__ModuleLoader__.load({
 
     const DICT_EN = {
       title: 'Secure secret input',
-      subtitle: 'Saved directly to local DSH credentials — never sent to the model or session log.',
       cancel: 'Cancel',
       save: 'Save securely',
       saving: 'Saving…',
@@ -23,7 +22,6 @@ window.__ModuleLoader__.load({
       placeholder: 'Enter secret value…',
       multilinePlaceholder: 'Paste multi-line secret…',
       existingConfigured: 'Already configured',
-      keepExisting: 'Keep existing value',
       replaceValue: 'Replace',
       readOnlyHint: 'This credential is provided by a read-only source and cannot be overwritten here.',
       missingRequired: 'Please fill in all required secret fields.',
@@ -35,7 +33,6 @@ window.__ModuleLoader__.load({
 
     const DICT_ZH = {
       title: '安全密钥输入',
-      subtitle: '密钥将直接写入本机 DSH 凭据存储，绝不会进入对话历史或发送给模型。',
       cancel: '取消',
       save: '安全保存',
       saving: '保存中…',
@@ -46,7 +43,6 @@ window.__ModuleLoader__.load({
       placeholder: '输入密钥值…',
       multilinePlaceholder: '粘贴多行密钥（如 PEM 私钥）…',
       existingConfigured: '已配置',
-      keepExisting: '保留已有值',
       replaceValue: '替换',
       readOnlyHint: '该凭据来自只读来源，无法在此覆盖写入。',
       missingRequired: '请填写所有必填密钥项。',
@@ -57,8 +53,17 @@ window.__ModuleLoader__.load({
     }
 
     const STYLES = `
+.dsh-secret-io-frame {
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px calc(var(--dsh-composer-side-clearance, 16px) + 16px) 16px;
+}
 .dsh-secret-io-card {
   width: 100%;
+  max-width: var(--dsh-chat-content-width, 720px);
   box-sizing: border-box;
   border-radius: 16px;
   background: var(--dsw-alias-bg-layer-2);
@@ -262,6 +267,10 @@ window.__ModuleLoader__.load({
   background: var(--dsw-alias-state-success-primary);
   flex-shrink: 0;
 }
+.dsh-secret-io-existing-label {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 .dsh-secret-io-masked-preview {
   font-family: var(--ds-font-family-code, ui-monospace, monospace);
   color: var(--dsw-alias-label-primary);
@@ -279,6 +288,7 @@ window.__ModuleLoader__.load({
   padding: 4px 8px;
   border-radius: 6px;
   flex-shrink: 0;
+  white-space: nowrap;
 }
 .dsh-secret-io-link-btn:hover {
   background: var(--dsw-alias-interactive-bg-hover);
@@ -585,7 +595,7 @@ window.__ModuleLoader__.load({
                 'div',
                 { className: 'dsh-secret-io-existing-info' },
                 h('span', { className: 'dsh-secret-io-dot', 'aria-hidden': true }),
-                h('span', null, t('existingConfigured')),
+                h('span', { className: 'dsh-secret-io-existing-label' }, t('existingConfigured')),
                 f.existing && f.existing.masked
                   ? h('span', { className: 'dsh-secret-io-masked-preview' }, f.existing.masked)
                   : null,
@@ -711,22 +721,6 @@ window.__ModuleLoader__.load({
                   f.required ? t('required') : t('optional'),
                 ),
               ),
-              configured && !keeping
-                ? h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'dsh-secret-io-link-btn',
-                      disabled: submitting,
-                      onClick: () => {
-                        setValues((prev) => ({ ...prev, [f.ref]: '' }))
-                        setRevealed((prev) => ({ ...prev, [f.ref]: false }))
-                        setKeepMap((prev) => ({ ...prev, [f.ref]: true }))
-                      },
-                    },
-                    t('keepExisting'),
-                  )
-                : null,
             ),
             f.description ? h('p', { className: 'dsh-secret-io-desc' }, f.description) : null,
             controlNode,
@@ -734,56 +728,60 @@ window.__ModuleLoader__.load({
         })
 
         return h(
-          'form',
-          {
-            className: 'dsh-secret-io-card',
-            'data-dsh-secret-io-card': req.requestId,
-            onSubmit: handleSubmit,
-            onKeyDown: handleCardKeyDown,
-            noValidate: true,
-          },
+          'div',
+          { className: 'dsh-secret-io-frame' },
           h(
-            'div',
-            { className: 'dsh-secret-io-header' },
+            'form',
+            {
+              className: 'dsh-secret-io-card',
+              'data-dsh-secret-io-card': req.requestId,
+              onSubmit: handleSubmit,
+              onKeyDown: handleCardKeyDown,
+              noValidate: true,
+            },
             h(
               'div',
-              { style: { minWidth: 0 } },
+              { className: 'dsh-secret-io-header' },
               h(
                 'div',
-                { className: 'dsh-secret-io-title-wrap' },
-                h(LockIcon),
-                h('h3', { className: 'dsh-secret-io-title' }, t('title')),
+                { style: { minWidth: 0 } },
+                h(
+                  'div',
+                  { className: 'dsh-secret-io-title-wrap' },
+                  h(LockIcon),
+                  h('h3', { className: 'dsh-secret-io-title' }, t('title')),
+                ),
+                h('p', { className: 'dsh-secret-io-reason' }, req.reason),
               ),
-              h('p', { className: 'dsh-secret-io-reason' }, req.reason),
             ),
-          ),
-          h('div', { className: 'dsh-secret-io-fields' }, fieldNodes),
-          error ? h('p', { className: 'dsh-secret-io-error', role: 'alert' }, error) : null,
-          h(
-            'div',
-            { className: 'dsh-secret-io-footer' },
-            h('p', { className: 'dsh-secret-io-note' }, t('privacyFooter')),
+            h('div', { className: 'dsh-secret-io-fields' }, fieldNodes),
+            error ? h('p', { className: 'dsh-secret-io-error', role: 'alert' }, error) : null,
             h(
               'div',
-              { className: 'dsh-secret-io-actions' },
+              { className: 'dsh-secret-io-footer' },
+              h('p', { className: 'dsh-secret-io-note' }, t('privacyFooter')),
               h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'dsh-secret-io-btn',
-                  disabled: submitting,
-                  onClick: handleCancel,
-                },
-                t('cancel'),
-              ),
-              h(
-                'button',
-                {
-                  type: 'submit',
-                  className: 'dsh-secret-io-btn dsh-secret-io-btn-primary',
-                  disabled: submitting,
-                },
-                submitting ? t('saving') : t('save'),
+                'div',
+                { className: 'dsh-secret-io-actions' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dsh-secret-io-btn',
+                    disabled: submitting,
+                    onClick: handleCancel,
+                  },
+                  t('cancel'),
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'submit',
+                    className: 'dsh-secret-io-btn dsh-secret-io-btn-primary',
+                    disabled: submitting,
+                  },
+                  submitting ? t('saving') : t('save'),
+                ),
               ),
             ),
           ),
