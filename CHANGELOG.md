@@ -2,6 +2,13 @@
 
 All notable changes to `dsh-secret-io` are documented in this file.
 
+## [0.1.1] - 2026-12-29
+
+### Changed
+- Updated plugin display titles to `Secret input` (`en`) and `安全密钥输入` (`zh`) to accurately reflect v1 scope (secret input & safe external consumption).
+- Added localized plugin detail docs (`README.md` / `README.zh.md`) with real desktop and mobile screenshots (`docs/screenshots/desktop.png`, `docs/screenshots/mobile.png`).
+- Added open-source package metadata (`author`, `repository`, `homepage`, `bugs`, `dsh-plugin` keyword) and GitHub Actions CI workflow (Node 22 & 24).
+
 ## [0.1.0] - 2026-12-29
 
 ### Added

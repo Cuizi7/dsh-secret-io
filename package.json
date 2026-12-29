@@ -1,6 +1,6 @@
 {
   "name": "dsh-secret-io",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Secure secret input plugin for DeepSeek Harness: password-masked composer input, atomic 0600 template rendering, and redacted command execution without exposing secrets to LLMs.",
   "author": "Cuizi7",
   "license": "MIT",
