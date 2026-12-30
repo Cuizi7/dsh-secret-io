@@ -216,7 +216,7 @@ export function createSecretRenderTool(service, { allowEscalation }) {
   }
 }
 
-export function createSecretExecTool(service, { allowEscalation }) {
+export function createSecretExecTool(service, { allowEscalation, allowBackground = false }) {
   const properties = {
     description: {
       type: 'string',
@@ -237,15 +237,26 @@ export function createSecretExecTool(service, { allowEscalation }) {
     },
     timeoutMs: {
       type: 'number',
-      description: 'Optional execution timeout in milliseconds.',
+      description: allowBackground
+        ? 'Optional execution timeout in milliseconds (kills the process on expiry; omitted with run_in_background means no timeout).'
+        : 'Optional execution timeout in milliseconds.',
     },
+    ...(allowBackground
+      ? {
+          run_in_background: {
+            type: 'boolean',
+            description:
+              'Run in the background and return a job id immediately (collect streaming redacted output with job_output, stop with job_kill). Omit timeoutMs for no timeout, or pass timeoutMs to kill on expiry.',
+          },
+        }
+      : {}),
     ...(allowEscalation ? ESCALATION_PROPERTIES : {}),
   }
 
   return {
     name: 'secret_exec',
     description:
-      'Execute a foreground shell command inside DSH sandbox policy with explicit DSH credentials injected as environment variables. Redaction covers captured stdout, stderr, and discards truncated spill files — it does NOT redact files written to disk or outbound network requests made by the command itself, so keep commands narrowly scoped.',
+      'Execute a shell command inside DSH sandbox policy with explicit DSH credentials injected as environment variables. Each call runs in a fresh shell; under workspace-write sandboxes (such as Linux bubblewrap), /tmp may be an ephemeral per-call tmpfs that is NOT shared across tool calls — write files that must persist across calls into the workspace (cwd). Redaction covers captured stdout and stderr (including streaming background output) and discards spill files — it does NOT redact files written to disk or outbound network requests made by the command itself, so keep commands narrowly scoped.',
     isConcurrencySafe: () => false,
     parameters: {
       type: 'object',
@@ -255,51 +266,76 @@ export function createSecretExecTool(service, { allowEscalation }) {
     },
     output: {
       schema: {
-        type: 'object',
-        properties: {
-          exitCode: { oneOf: [{ type: 'integer' }, { type: 'null' }] },
-          signal: { oneOf: [{ type: 'string' }, { type: 'null' }] },
-          timedOut: { type: 'boolean' },
-          aborted: { type: 'boolean' },
-          timeoutMs: { type: 'number' },
-          stdout: { type: 'string' },
-          stderr: { type: 'string' },
-          stdoutTruncated: { type: 'boolean' },
-          stderrTruncated: { type: 'boolean' },
-          redactedCount: { type: 'integer' },
-          shortRefs: {
-            type: 'array',
-            items: { type: 'string' },
-          },
-          sandbox: {
+        oneOf: [
+          {
             type: 'object',
             properties: {
-              mode: { type: 'string' },
-              denied: { type: 'boolean' },
-              runnerFailed: { type: 'boolean' },
+              kind: { type: 'string', const: 'background' },
+              jobId: { type: 'string' },
+              cwd: { type: 'string' },
+              timeoutMs: { type: 'number' },
+              shortRefs: {
+                type: 'array',
+                items: { type: 'string' },
+              },
             },
-            required: ['mode', 'denied'],
+            required: ['kind', 'jobId'],
             additionalProperties: false,
           },
-          canEscalate: { type: 'boolean' },
-        },
-        required: [
-          'exitCode',
-          'signal',
-          'timedOut',
-          'aborted',
-          'timeoutMs',
-          'stdout',
-          'stderr',
-          'stdoutTruncated',
-          'stderrTruncated',
-          'redactedCount',
-          'canEscalate',
+          {
+            type: 'object',
+            properties: {
+              kind: { type: 'string', const: 'foreground' },
+              cwd: { type: 'string' },
+              exitCode: { oneOf: [{ type: 'integer' }, { type: 'null' }] },
+              signal: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+              timedOut: { type: 'boolean' },
+              aborted: { type: 'boolean' },
+              timeoutMs: { type: 'number' },
+              stdout: { type: 'string' },
+              stderr: { type: 'string' },
+              stdoutTruncated: { type: 'boolean' },
+              stderrTruncated: { type: 'boolean' },
+              redactedCount: { type: 'integer' },
+              shortRefs: {
+                type: 'array',
+                items: { type: 'string' },
+              },
+              sandbox: {
+                type: 'object',
+                properties: {
+                  mode: { type: 'string' },
+                  denied: { type: 'boolean' },
+                  runnerFailed: { type: 'boolean' },
+                },
+                required: ['mode', 'denied'],
+                additionalProperties: false,
+              },
+              canEscalate: { type: 'boolean' },
+            },
+            required: [
+              'kind',
+              'exitCode',
+              'signal',
+              'timedOut',
+              'aborted',
+              'timeoutMs',
+              'stdout',
+              'stderr',
+              'stdoutTruncated',
+              'stderrTruncated',
+              'redactedCount',
+              'canEscalate',
+            ],
+            additionalProperties: false,
+          },
         ],
-        additionalProperties: false,
       },
       render(_args, value) {
         return [{ type: 'text', text: renderSecretExecText(value) }]
+      },
+      presentationMeta(_args, value) {
+        return typeof value?.cwd === 'string' && value.cwd.length > 0 ? { cwd: value.cwd } : undefined
       },
     },
     execute(args, exec) {

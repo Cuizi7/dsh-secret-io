@@ -69,11 +69,48 @@ export function apply(ctx, rawConfig = {}) {
     c.effect(() => disposeRpc, 'dsh-secret-io: rpc')
   })
 
-  ctx.inject(['shell'], (c) => {
-    const allowExecEscalation = c.shell?.sandboxMode !== undefined
-    const disposeExec = c.tools.register(
-      createSecretExecTool(service, { allowEscalation: allowExecEscalation }),
+  let disposeExec = null
+  let lastExecKey = null
+
+  function syncExecTool() {
+    const shell = ctx.get('shell')
+    if (!shell) {
+      if (disposeExec) {
+        disposeExec()
+        disposeExec = null
+      }
+      lastExecKey = null
+      return
+    }
+    const allowEscalation = shell.sandboxMode !== undefined
+    const allowBackground = Boolean(ctx.get('jobs'))
+    const nextKey = `${allowEscalation ? 1 : 0}:${allowBackground ? 1 : 0}`
+    if (disposeExec && lastExecKey === nextKey) return
+    if (disposeExec) {
+      disposeExec()
+      disposeExec = null
+    }
+    lastExecKey = nextKey
+    disposeExec = ctx.tools.register(
+      createSecretExecTool(service, { allowEscalation, allowBackground }),
     )
-    c.effect(() => disposeExec, 'dsh-secret-io: exec-tool')
+  }
+
+  ctx.effect(() => () => {
+    if (disposeExec) {
+      disposeExec()
+      disposeExec = null
+    }
+    lastExecKey = null
+  }, 'dsh-secret-io: exec-tool-cleanup')
+
+  ctx.inject(['shell'], (c) => {
+    syncExecTool()
+    c.effect(() => () => syncExecTool(), 'dsh-secret-io: exec-shell-sync')
+  })
+
+  ctx.inject(['jobs'], (c) => {
+    syncExecTool()
+    c.effect(() => () => syncExecTool(), 'dsh-secret-io: exec-jobs-sync')
   })
 }
