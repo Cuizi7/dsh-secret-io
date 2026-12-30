@@ -1,13 +1,13 @@
 {
   "name": "dsh-secret-io",
-  "version": "0.1.1",
-  "description": "Secure secret input plugin for DeepSeek Harness: password-masked composer input, atomic 0600 template rendering, and redacted command execution without exposing secrets to LLMs.",
+  "version": "0.1.2",
+  "description": "Secure secret input and sandboxed secret execution for DeepSeek Harness: password-masked composer input, atomic 0600 template rendering, and foreground/background command execution with streaming output redaction.",
   "author": "Cuizi7",
   "license": "MIT",
   "homepage": "https://github.com/Cuizi7/dsh-secret-io#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Cuizi7/dsh-secret-io.git"
+    "url": "git+https://github.com/Cuizi7/dsh-secret-io.git"
   },
   "bugs": {
     "url": "https://github.com/Cuizi7/dsh-secret-io/issues"

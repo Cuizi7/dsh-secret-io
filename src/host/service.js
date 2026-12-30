@@ -7,11 +7,13 @@ export class SecretIoService {
   #ctx
   #config
   #pending
+  #activeBgCancels
 
   constructor(ctx, config) {
     this.#ctx = ctx
     this.#config = config
     this.#pending = new PendingSecretStore()
+    this.#activeBgCancels = new Set()
   }
 
   get pending() {
@@ -108,9 +110,16 @@ export class SecretIoService {
   async execWithSecrets(args, exec) {
     const agent = exec?.agent
     const session = agent?.session
+    const registerBackgroundCancel = (cancelFn) => {
+      this.#activeBgCancels.add(cancelFn)
+      return () => {
+        this.#activeBgCancels.delete(cancelFn)
+      }
+    }
     return await executeSecretExec(args, {
       credentials: this.#ctx.credentials,
       shell: this.#ctx.get('shell'),
+      jobs: this.#ctx.get('jobs'),
       sandboxPolicy: this.#ctx.get('sandboxPolicy'),
       approval: this.#ctx.get('approval'),
       shellEnv: this.#ctx.get('shellEnv'),
@@ -121,11 +130,20 @@ export class SecretIoService {
       parentToken: exec?.parent?.token,
       signal: exec?.signal,
       exec,
+      registerBackgroundCancel,
       maxExecRefs: this.#config.maxExecRefs,
     })
   }
 
   dispose() {
+    for (const cancelFn of [...this.#activeBgCancels]) {
+      try {
+        cancelFn('dsh-secret-io plugin disposed')
+      } catch {
+        // Best-effort job cancellation
+      }
+    }
+    this.#activeBgCancels.clear()
     this.#pending.dispose()
   }
 }

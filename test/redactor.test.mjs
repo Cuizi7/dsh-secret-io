@@ -82,3 +82,59 @@ test('skips secrets shorter than 4 chars and reports them in shortRefs', () => {
   assert.equal(out.text, 'code 123 and token [REDACTED]')
   assert.equal(out.count, 1)
 })
+
+test('streaming redactor catches secrets split across chunk boundaries and overlapping prefixes', () => {
+  const redactor = createRedactor([
+    { ref: 'SHORT', value: 'secret' },
+    { ref: 'LONG', value: 'secret123456' },
+  ])
+
+  // Split overlapping secret across two chunks so naive per-chunk redaction would leak "123456"
+  const s1 = redactor.createStream()
+  let out1 = ''
+  out1 += s1.push('hello secret123')
+  out1 += s1.push('456 world')
+  out1 += s1.flush()
+  assert.equal(out1, 'hello [REDACTED] world')
+
+  // Extreme 1-char-at-a-time streaming must still redact completely
+  const s2 = redactor.createStream()
+  const input = 'prefix=secret123456;short=secret;tail'
+  let out2 = ''
+  for (const ch of input) {
+    out2 += s2.push(ch)
+  }
+  out2 += s2.flush()
+  assert.equal(out2, 'prefix=[REDACTED];short=[REDACTED];tail')
+
+  // Single-line secrets flush complete lines on newline without waiting for buffer fill
+  const s3 = redactor.createStream()
+  const line = s3.push('progress 1/100\n')
+  assert.equal(line, 'progress 1/100\n')
+  const line2 = s3.push('key=secret123456\n')
+  assert.equal(line2, 'key=[REDACTED]\n')
+  assert.equal(s3.flush(), '')
+})
+
+test('streaming redactor handles multi-line PEM secrets across chunk boundaries', () => {
+  const pem = [
+    '-----BEGIN PRIVATE KEY-----',
+    'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC1234567890',
+    'abcdefGHIJKLMNOpqrstuvwxyz0123456789+/==SECRETBODYLINE2',
+    '-----END PRIVATE KEY-----',
+  ].join('\n')
+  const redactor = createRedactor([{ ref: 'TLS_KEY', value: pem }])
+  const stream = redactor.createStream()
+
+  const payload = `before\n${pem}\nafter\n`
+  let out = ''
+  for (let i = 0; i < payload.length; i += 17) {
+    out += stream.push(payload.slice(i, i + 17))
+  }
+  out += stream.flush()
+  assert.equal(out.includes('MIIEvQIBADAN'), false)
+  assert.equal(out.includes('SECRETBODYLINE2'), false)
+  assert.equal(out.includes(REDACTED_MARKER), true)
+  assert.equal(out.startsWith('before\n'), true)
+  assert.equal(out.endsWith('\nafter\n'), true)
+})

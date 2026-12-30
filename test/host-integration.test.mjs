@@ -342,17 +342,75 @@ test('tool descriptions document boundaries/semantics clearly and locale descrip
   assert.match(reqTool.parameters.properties.fields.items.properties.description.description, /privacy|disclaimer/i)
   assert.match(execDesc, /files written|disk/i)
   assert.match(execDesc, /network/i)
+  assert.match(execDesc, /\/tmp/i)
+  assert.match(execDesc, /workspace|cwd/i)
+  assert.equal('run_in_background' in tools.get('secret_exec').parameters.properties, false)
+  assert.deepEqual(tools.get('secret_exec').output.presentationMeta({}, { cwd: '/srv/ws' }), { cwd: '/srv/ws' })
 
   const zh = JSON.parse(await fs.readFile(path.resolve(import.meta.dirname, '..', 'locale', 'zh.json'), 'utf8'))
   const en = JSON.parse(await fs.readFile(path.resolve(import.meta.dirname, '..', 'locale', 'en.json'), 'utf8'))
-  assert.equal(zh.meta.title, '安全密钥输入')
-  assert.equal(en.meta.title, 'Secret input')
+  assert.equal(zh.meta.title, '安全密钥输入与执行')
+  assert.equal(en.meta.title, 'Secret Input & Exec')
   assert.equal(zh.meta.detail, 'README.zh.md')
   assert.equal(en.meta.detail, 'README.md')
-  assert.equal(zh.meta.description.startsWith('接管密钥的输入工作，让密钥明文始终远离 LLM 上下文与会话日志。'), true)
+  assert.equal(zh.meta.description.startsWith('接管密钥的安全录入与受控使用，让密钥明文始终远离 LLM 上下文与会话日志。'), true)
+  assert.equal(zh.meta.description.includes('job_output/job_kill'), true)
   assert.equal(zh.meta.description.includes('停用后仅移除'), false)
-  assert.equal(en.meta.description.startsWith('Handles secret input so plaintext stays out of LLM context and session logs.'), true)
+  assert.equal(en.meta.description.startsWith('Handles secure secret input and controlled command execution so plaintext stays out of LLM context and session logs.'), true)
+  assert.equal(en.meta.description.includes('job_output/job_kill'), true)
   assert.equal(en.meta.description.includes('disabling the plugin'), false)
 
   await disposeAll()
+})
+
+test('secret_exec reactively exposes run_in_background when jobs service mounts after plugin apply', async () => {
+  const credentials = {
+    async describe() { return { configured: true, writable: true } },
+    async resolve() { return { value: 'abc12345', source: 'file' } },
+    async set() {},
+  }
+  const shell = {
+    sandboxMode: 'workspace-write',
+    resolve(req) { return req },
+    async execute() { return {} },
+  }
+  const tools = new Map()
+  const pendingInjects = []
+  const services = { credentials, shell }
+  const ctx = {
+    credentials,
+    shell,
+    tools: {
+      register(def) {
+        tools.set(def.name, def)
+        return () => tools.delete(def.name)
+      },
+    },
+    get(k) { return services[k] },
+    inject(deps, cb) {
+      const list = Array.isArray(deps) ? deps : [deps]
+      pendingInjects.push({ deps: list, cb, ran: false })
+      if (list.every((k) => services[k] !== undefined)) {
+        pendingInjects[pendingInjects.length - 1].ran = true
+        cb(ctx)
+      }
+      return () => {}
+    },
+    effect(fn) {
+      fn()
+      return () => {}
+    },
+  }
+
+  apply(ctx, {})
+  assert.equal('run_in_background' in tools.get('secret_exec').parameters.properties, false)
+
+  services.jobs = { start() { return 'secret-exec-1' } }
+  for (const item of pendingInjects) {
+    if (!item.ran && item.deps.every((k) => services[k] !== undefined)) {
+      item.ran = true
+      item.cb(ctx)
+    }
+  }
+  assert.equal('run_in_background' in tools.get('secret_exec').parameters.properties, true)
 })

@@ -1,8 +1,8 @@
-# dsh-secret-io（安全密钥输入）
+# dsh-secret-io（安全密钥输入与执行）
 
 [English](README.md) | 中文
 
-一个轻量、零依赖的 DeepSeek Harness（DSH `0.4.x`）插件，专注于**安全接管密钥输入与外部服务消费**——让密钥明文始终远离 LLM 上下文、会话日志与上游模型 API 请求。
+一个轻量、零依赖的 DeepSeek Harness（DSH `0.4.x`）插件，专注于**密钥安全录入、模板落盘与带密钥安全执行**——让密钥明文始终远离 LLM 上下文、会话日志与上游模型 API 请求。
 
 ## 效果预览
 
@@ -16,7 +16,7 @@
 
 ## 为什么需要这个插件
 
-当 Agent 帮你配置 MCP 服务（如秘塔搜索、Exa）或部署外部服务（如写入含 UUID 的 Xray 配置文件）时，你既不想把密钥明文贴进聊天，也不想手动登服务器改文件：
+当 Agent 帮你配置 MCP 服务（如秘塔搜索、Exa）、部署外部服务（如写入含 UUID 的 Xray 配置），或调用带 API Key 的脚本批量拉取数据时，你既不想把密钥明文贴进聊天，也不想手动登服务器改文件：
 
 - **直连 DSH 原生凭据库**：前端卡片直接将密钥写入 `ctx.credentials`（`$DSH_HOME/.credentials.yaml`，`0600` 权限，POSIX `refs` 命名空间），MCP 服务（`${credential:REF}`）与模型适配器（`apiKeyEnv`）可原生消费，无需额外桥接。
 - **边界清晰**：不重复建设全局凭据管理页（`.credentials.yaml` 的全局管理归 DSH 本身），仅聚焦于对话内掩码录入与受控消费。
@@ -29,7 +29,7 @@
 | `secret_check` | 只读检查指定凭据是否已在本地 DSH 凭据库中存储（不校验上游有效性） | 仅 `{ ref, configured, source?, writable }`（不含明文与掩码预览） |
 | `secret_request` | 在当前会话底部弹出密码掩码输入卡片，由用户直接录入并保存到 DSH 凭据库 | 仅 `{ status, results: [{ ref, outcome, configured }] }` |
 | `secret_render` | 单遍展开 `${credential:REF}` 模板（字面量转义为 `$${credential:REF}`），遵循 `ctx.sandboxPolicy` 与 `ctx.approval`，以 `0600` / `0640` / `0400` 权限原子写盘 | 仅 `{ ok, outputPath, bytesWritten, mode, refsUsed }` |
-| `secret_exec` | 经 `ctx.shell` 在 DSH 沙箱与审批策略下执行前台命令，按需注入指定凭据环境变量，对 stdout/stderr 自动多形态脱敏并清理溢出 spill 文件 | 脱敏后的 stdout/stderr、脱敏计数与退出/沙箱状态 |
+| `secret_exec` | 经 `ctx.shell` 在 DSH 沙箱与审批策略下执行前台或后台（`run_in_background`，原生复用 `job_output`/`job_kill`）命令，按需注入指定凭据环境变量，支持跨块流式 stdout/stderr 多形态脱敏并清理溢出 spill 文件 | 脱敏后的 stdout/stderr（或 `jobId`）、执行目录 `cwd`、脱敏计数与退出/沙箱状态 |
 
 ## 对话内密码掩码录入
 
@@ -39,6 +39,15 @@
 - 多行密钥（如 PEM 私钥）支持掩码多行输入及非 WebKit 浏览器回退方案。
 - 已配置项默认展示掩码预览且保持不变，点击 **替换** 并保存才会覆盖；点击 **取消** 绝不改动已有值。
 - 切窗复制密钥时保留未提交草稿，清空或失焦自动回掩；未提交内容仅存内存，绝不写入 `localStorage` 或 `sessionStorage`。
+
+## 带密钥安全执行（`secret_exec`）
+
+模型需要带着 API Key 跑脚本、批量调接口或执行运维命令时，直接调用 `secret_exec` 即可，全程无需密钥经过对话：
+
+- **显式注入 + 沙箱受控**：仅把 `refs` 声明的凭据注入子进程环境变量，阻断 `DSH_*`/`PATH`/`LD_*` 等敏感系统变量，遵循 DSH 沙箱与提权审批策略。
+- **原生后台任务**：支持 `run_in_background: true`（可选 `timeoutMs` 超时终止），直接复用 `job_output`、`job_kill`、`job_list` 与任务完成通知，后台跑采集时主对话可并行继续其他工作。
+- **跨块流式脱敏**：自动脱敏明文、Base64/URL/JSON 转义与多行 PEM 密钥，防流式分块边界漏网，隐藏并自动删除未脱敏 spill 文件。
+- **明确的执行目录**：每次返回实际 `cwd`，并提示沙箱下 `/tmp` 非跨调用持久，产物直接落工作区。
 
 ## 安装方式
 

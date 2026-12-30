@@ -69,20 +69,100 @@ export function createRedactor(entries) {
 
   const ordered = [...tokens].sort((a, b) => b.length - a.length)
   const pattern = ordered.length > 0 ? new RegExp(ordered.map(escapeRegex).join('|'), 'g') : null
+  const maxTokenLength = ordered.length > 0 ? ordered[0].length : 0
+  const hasMultilineToken = ordered.some((tok) => tok.includes('\n') || tok.includes('\r'))
+
+  function redactString(input) {
+    const str = typeof input === 'string' ? input : String(input ?? '')
+    if (!pattern || str.length === 0) {
+      return { text: str, count: 0 }
+    }
+    let count = 0
+    pattern.lastIndex = 0
+    const text = str.replace(pattern, () => {
+      count += 1
+      return REDACTED_MARKER
+    })
+    return { text, count }
+  }
+
+  function createStream() {
+    let pending = ''
+
+    function drainBuffer(buf) {
+      if (!pattern || maxTokenLength <= 0) {
+        return { emitted: buf, rest: '' }
+      }
+      if (buf.length < maxTokenLength) {
+        return { emitted: '', rest: buf }
+      }
+
+      const maxFinalStart = buf.length - maxTokenLength
+      const outParts = []
+      let cursor = 0
+      pattern.lastIndex = 0
+
+      let match
+      while ((match = pattern.exec(buf)) !== null) {
+        if (match.index > maxFinalStart) {
+          break
+        }
+        if (match.index > cursor) {
+          outParts.push(buf.slice(cursor, match.index))
+        }
+        outParts.push(REDACTED_MARKER)
+        cursor = match.index + match[0].length
+      }
+
+      let safeEnd = Math.max(cursor, buf.length - (maxTokenLength - 1))
+      if (safeEnd > cursor && safeEnd < buf.length) {
+        const prevCode = buf.charCodeAt(safeEnd - 1)
+        if (prevCode >= 0xd800 && prevCode <= 0xdbff) {
+          safeEnd -= 1
+        }
+      }
+      if (safeEnd > cursor) {
+        outParts.push(buf.slice(cursor, safeEnd))
+      }
+      return { emitted: outParts.join(''), rest: buf.slice(safeEnd) }
+    }
+
+    return {
+      push(chunk) {
+        const str = typeof chunk === 'string' ? chunk : String(chunk ?? '')
+        if (!pattern) return str
+        if (str.length === 0) return ''
+
+        const combined = pending + str
+        if (!hasMultilineToken) {
+          const lastNl = combined.lastIndexOf('\n')
+          if (lastNl >= 0) {
+            const completePart = combined.slice(0, lastNl + 1)
+            const tailPart = combined.slice(lastNl + 1)
+            const prefixRedacted = redactString(completePart).text
+            const drained = drainBuffer(tailPart)
+            pending = drained.rest
+            return prefixRedacted + drained.emitted
+          }
+        }
+
+        const drained = drainBuffer(combined)
+        pending = drained.rest
+        return drained.emitted
+      },
+      flush() {
+        if (pending.length === 0) return ''
+        const remaining = pending
+        pending = ''
+        return redactString(remaining).text
+      },
+    }
+  }
 
   return {
     shortRefs,
-    redact(input) {
-      const str = typeof input === 'string' ? input : String(input ?? '')
-      if (!pattern || str.length === 0) {
-        return { text: str, count: 0 }
-      }
-      let count = 0
-      const text = str.replace(pattern, () => {
-        count += 1
-        return REDACTED_MARKER
-      })
-      return { text, count }
-    },
+    maxTokenLength,
+    redact: redactString,
+    createStream,
   }
 }
