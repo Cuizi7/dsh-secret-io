@@ -84,7 +84,7 @@ export default async function check({ page, baseUrl, dshHome }) {
   await pluginsBtn.click({ timeout: 10_000 })
   await page.waitForTimeout(800)
 
-  const pluginRow = page.getByText(/^(Secret input|安全密钥输入)$/).first()
+  const pluginRow = page.getByText(/^(Secret Input & Exec|安全密钥输入与执行)$/).first()
   await pluginRow.waitFor({ state: 'visible', timeout: 10_000 })
   await pluginRow.click()
   await page.waitForTimeout(800)

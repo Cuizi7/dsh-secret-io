@@ -5,7 +5,7 @@ All notable changes to `dsh-secret-io` are documented in this file.
 ## [0.1.2] - 2026-12-29
 
 ### Added
-- `secret_exec` now supports background execution (`run_in_background: true`) via DSH's native `ctx.jobs` registry (`kind: "secret-exec"`), reusing `job_output`, `job_kill`, `job_list`, and completion wakeups without adding extra tools.
+- `secret_exec` now supports background execution (`run_in_background: true`) via DSH's native `ctx.jobs` registry (`kind: "secret-exec"`), reusing `job_output`, `job_kill`, `job_list`, and completion wakeups without adding extra tools; explicit `timeoutMs` expiries report `timed out after <ms>ms` in job status detail to distinguish timeouts from manual `job_kill` cancellations.
 - Streaming cross-chunk secret redactor (`redactor.createStream()`) to catch secrets split across incremental stdout/stderr polls, with immediate newline flushing for single-line secrets, hidden `spillPath`, and automatic spill-file deletion on job settlement.
 - `secret_exec` now reports resolved `cwd` in both structured output (`presentationMeta` included) and rendered text, prefers `workingDirectory.ensure()`, and documents ephemeral `/tmp` behavior under `workspace-write` sandboxes (e.g. Linux bubblewrap).
 

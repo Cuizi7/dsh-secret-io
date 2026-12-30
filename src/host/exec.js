@@ -105,18 +105,27 @@ async function unlinkSpill(spillPath) {
   }
 }
 
-function buildBackgroundOutcome(proc, canEscalate) {
-  const base =
-    proc.status === 'killed'
-      ? {
-          status: 'killed',
-          detail: proc.signal !== null && proc.signal !== undefined ? `signal: ${proc.signal}` : 'killed before exit',
-        }
-      : {
-          status: 'completed',
-          detail: `exit code: ${proc.exitCode ?? 0}`,
-          exitCode: proc.exitCode ?? 0,
-        }
+function buildBackgroundOutcome(proc, canEscalate, { timedOut = false, timeoutMs } = {}) {
+  let base
+  if (timedOut) {
+    const msPart = typeof timeoutMs === 'number' && timeoutMs > 0 ? ` after ${timeoutMs}ms` : ''
+    const sigPart = proc.signal !== null && proc.signal !== undefined ? ` (signal: ${proc.signal})` : ''
+    base = {
+      status: 'killed',
+      detail: `timed out${msPart}${sigPart}`,
+    }
+  } else if (proc.status === 'killed') {
+    base = {
+      status: 'killed',
+      detail: proc.signal !== null && proc.signal !== undefined ? `signal: ${proc.signal}` : 'killed before exit',
+    }
+  } else {
+    base = {
+      status: 'completed',
+      detail: `exit code: ${proc.exitCode ?? 0}`,
+      exitCode: proc.exitCode ?? 0,
+    }
+  }
 
   const notes = []
   if (proc.sandbox?.runnerFailed) {
@@ -303,8 +312,18 @@ function startBackgroundSecretExec({
               await proc.done
             }
             settled = true
+            let settledResult = null
+            if (typeof proc.result === 'function') {
+              try {
+                settledResult = await proc.result()
+              } catch {
+                // Provider failure is already represented on proc
+              }
+            }
+            const timedOut = !controller.signal.aborted && Boolean(settledResult?.timedOut || proc.timedOut)
+            const effectiveTimeoutMs = settledResult?.timeoutMs ?? (hasExplicitTimeout ? previewSpec.timeoutMs : undefined)
             await cleanupSpills()
-            return buildBackgroundOutcome(proc, canEscalate)
+            return buildBackgroundOutcome(proc, canEscalate, { timedOut, timeoutMs: effectiveTimeoutMs })
           } catch (err) {
             settled = true
             await cleanupSpills()

@@ -556,6 +556,51 @@ test('executeSecretExec supports run_in_background with streaming cross-chunk re
     assert.equal(failOutcome.status, 'failed')
     assert.equal(failOutcome.detail.includes(secretVal), false)
     assert.equal(failOutcome.detail.includes('[REDACTED]'), true)
+
+    // Background timeout must be clearly distinguished from manual cancellation in outcome.detail
+    const timeoutShell = {
+      resolve(req) {
+        return { ...req, workdir: tmpDir, timeoutMs: req.timeoutMs ?? 1800 }
+      },
+      async execute(spec) {
+        const proc = {
+          status: 'running',
+          exitCode: null,
+          signal: null,
+          observed: {
+            stdout: makeObserved([], () => 0, () => {}, undefined),
+            stderr: makeObserved([], () => 0, () => {}, undefined),
+          },
+          done: Promise.resolve().then(() => {
+            proc.status = 'killed'
+            proc.signal = 'SIGTERM'
+          }),
+          async result() {
+            return {
+              exitCode: null,
+              signal: 'SIGTERM',
+              timedOut: true,
+              aborted: false,
+              timeoutMs: spec.timeoutMs,
+              stdout: { text: '', truncated: false },
+              stderr: { text: '', truncated: false },
+            }
+          },
+          kill() {
+            proc.status = 'killed'
+            return true
+          },
+        }
+        return proc
+      },
+    }
+    await executeSecretExec(
+      { description: 'Timed out bg', command: 'sleep 10', refs: ['HAINA_KEY'], run_in_background: true, timeoutMs: 1800 },
+      { credentials, shell: timeoutShell, jobs, agent: { id: 'agent-bg' } },
+    )
+    const timedOutcome = await hooks.done
+    assert.equal(timedOutcome.status, 'killed')
+    assert.equal(timedOutcome.detail, 'timed out after 1800ms (signal: SIGTERM)')
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
